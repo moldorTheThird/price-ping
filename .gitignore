@@ -1,0 +1,14 @@
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+keystore.properties
+signing/
+release/
+*.jks
+hs_err_pid*.log
+replay_pid*.log
+
+# saved store pages: third-party content, and captures carry the capturer's location / IP / session ids. Never commit them.
+lab/fixtures/

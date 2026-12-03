@@ -1,0 +1,173 @@
+package com.dealhunter.app.engine
+
+import android.content.Context
+import com.dealhunter.app.DealHunterApp
+import com.dealhunter.app.data.DiscoverContent
+import com.dealhunter.app.data.DiscoverEntity
+import com.dealhunter.app.net.DealFeeds
+import com.dealhunter.app.net.FeedCache
+import com.dealhunter.app.work.Notifier
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+
+/**
+ * Fills the Discover tab: reads the public deal feeds (general + the category feeds for the user's interests), ranks every post
+ * with [Discover.rank], stores the picks, and pings for a few standouts. Also remembers what the user does with picks
+ * (opened, saved, hidden) as a per-interest "affinity" that nudges future ranking. No keys, no accounts, no bot checks.
+ */
+object DiscoverEngine {
+    data class Result(val picks: Int, val fresh: Int, val notified: Int, val error: String?)
+
+    val running = MutableStateFlow(false)
+    /** "Keep scrolling": a deeper page is being read / there are deeper pages left until the next refresh. */
+    val loadingMore = MutableStateFlow(false)
+    val moreLeft = MutableStateFlow(true)
+    private val lock = Mutex()
+    private var lastDealNewsAt = 0L
+
+    private fun sp(ctx: Context) = ctx.getSharedPreferences("discover", Context.MODE_PRIVATE)
+
+    fun lastRefresh(ctx: Context): Long = sp(ctx).getLong("last", 0L)
+
+    fun affinity(ctx: Context): Map<String, Int> =
+        sp(ctx).all.filterKeys { it.startsWith("aff_") }.mapNotNull { (k, v) -> (v as? Int)?.let { k.removePrefix("aff_") to it } }.toMap()
+
+    /** Opened / saved a pick: +1 (saved counts twice). Hid it: -2. Kept within -10..10 so old habits fade. */
+    fun learn(ctx: Context, interest: String?, delta: Int) {
+        val k = "aff_" + (interest ?: "trending")
+        val v = (sp(ctx).getInt(k, 0) + delta).coerceIn(-10, 10)
+        sp(ctx).edit().putInt(k, v).apply()
+    }
+
+    /** "Delete my preferences": forget what was learned and when Discover last ran. */
+    fun forget(ctx: Context) { sp(ctx).edit().clear().apply() }
+
+    /** Background refresh: only when the user set an interval, has preferences, and the last refresh is old enough. */
+    suspend fun maybeRefresh(app: DealHunterApp) {
+        val s = app.settings.current()
+        if (!s.onboarded || s.discoverRefreshMin <= 0 || !s.hasDiscoverPrefs) return
+        if (System.currentTimeMillis() - lastRefresh(app) < s.discoverRefreshMin * 60_000L * 0.8) return
+        refresh(app, notify = true)
+    }
+
+    private fun entityOf(p: Discover.Pick, prev: DiscoverEntity?, now: Long): DiscoverEntity {
+        val l = p.post.listing
+        return DiscoverEntity(
+            id = prev?.id ?: 0, itemKey = p.key, title = l.title.take(200), price = l.price, wasPrice = p.post.wasPrice,
+            store = l.seller, url = l.url, imageUrl = l.imageUrl ?: prev?.imageUrl, interest = p.interest, score = p.score,
+            reasons = p.reasons.joinToString("\n"), source = p.post.feed.name, thumbs = p.post.thumbs,
+            postedAt = p.post.postedAt ?: prev?.postedAt ?: now, firstSeen = prev?.firstSeen ?: now, lastSeen = now,
+            saved = prev?.saved ?: false, hidden = prev?.hidden ?: false, notifiedAt = prev?.notifiedAt ?: 0L,
+            flags = (l.badges.filter { it.startsWith("needs-") } + listOfNotNull(l.condition.takeIf { it == "REFURB" || it == "USED" }?.lowercase())).joinToString(","),
+            summary = p.post.summary, coupons = p.post.coupons.joinToString(","), clipCoupon = p.post.clipCoupon, productUrl = l.productUrl,
+        )
+    }
+
+    /**
+     * "Keep scrolling": reads the next deeper page ([DealFeeds.more], one at a time, DealNews 2 s apart as its robots.txt asks), ranks its
+     * posts for the user and adds the new ones after the current picks. Reads at most 2 pages per call; returns how many picks were added.
+     * The pages start from the top again at the next refresh (whose clean-up also removes these extra picks unless saved).
+     */
+    suspend fun loadMore(app: DealHunterApp): Int {
+        if (!moreLeft.value || loadingMore.value) return 0
+        loadingMore.value = true
+        try {
+            return lock.withLock {
+                withContext(Dispatchers.IO) {
+                    val s = app.settings.current()
+                    val dao = app.db.discover()
+                    val prefs = s.discoverPrefs(affinity(app))
+                    var next = sp(app).getInt("more_next", 0)
+                    var added = 0; var read = 0
+                    while (next < DealFeeds.more.size && added < 6 && read < 2) {
+                        val f = DealFeeds.more[next]
+                        next++; read++
+                        if (f.id.startsWith("dealnews")) {
+                            val wait = 2_500 - (System.currentTimeMillis() - lastDealNewsAt)
+                            if (wait > 0) kotlinx.coroutines.delay(wait)
+                            lastDealNewsAt = System.currentTimeMillis()
+                        }
+                        val now = System.currentTimeMillis()
+                        val xml = try { FeedCache.get(f) } catch (e: CancellationException) { throw e } catch (e: Exception) { null } ?: continue
+                        val posts = DealFeeds.parsePosts(xml, f, now)
+                        for (p in Discover.rank(posts, prefs, dao.hiddenKeys().toSet(), now)) {
+                            if (dao.find(p.key) != null) continue
+                            dao.upsert(entityOf(p, null, now)); added++
+                        }
+                    }
+                    sp(app).edit().putInt("more_next", next).apply()
+                    moreLeft.value = next < DealFeeds.more.size
+                    android.util.Log.i("Discover", "more: page ${next}/${DealFeeds.more.size} added=$added")
+                    added
+                }
+            }
+        } finally { loadingMore.value = false }
+    }
+
+    suspend fun refresh(app: DealHunterApp, notify: Boolean): Result = lock.withLock {
+        running.value = true
+        try { withContext(Dispatchers.IO) { doRefresh(app, notify) } } finally { running.value = false }
+    }
+
+    private suspend fun doRefresh(app: DealHunterApp, notify: Boolean): Result {
+        val s = app.settings.current()
+        val now = System.currentTimeMillis()
+        val dao = app.db.discover()
+        val prefs = s.discoverPrefs(affinity(app))
+        val posts = ArrayList<DealFeeds.Post>()
+        val okFeeds = HashSet<String>()
+        var lastErr: String? = null
+        // one feed at a time (the sites ask for a pause between requests); cached copies are reused for 10-30 minutes
+        for (f in Discover.feedsFor(prefs)) {
+            try {
+                val xml = FeedCache.get(f) ?: continue
+                posts += DealFeeds.parsePosts(xml, f, now)
+                FeedCache.noteUpcoming(DealFeeds.parseUpcoming(xml, f, now))
+                okFeeds += f.name
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { lastErr = e.message ?: e.javaClass.simpleName }
+        }
+        if (okFeeds.isEmpty()) return Result(0, 0, 0, "Couldn't reach the deal feeds" + (lastErr?.let { " ($it)" } ?: "") + ". Check your connection and try again.")
+
+        val caps = DataManager.caps(app)
+        val hadAny = dao.count() > 0
+        val picks = Discover.rank(posts, prefs, dao.hiddenKeys().toSet(), now).take(minOf(caps.discoverMax, 150))
+        val fresh = ArrayList<DiscoverEntity>()
+        val keys = HashSet<String>()
+        for (p in picks) {
+            val l = p.post.listing
+            keys += p.key
+            val prev = dao.find(p.key)
+            val e = entityOf(p, prev, now)
+            if (prev != null) {
+                // the user may save / hide this pick while the refresh runs: only its content is written back
+                dao.updateContent(DiscoverContent(prev.id, e.title, e.price, e.wasPrice, e.store, e.url, e.imageUrl, e.interest, e.score, e.reasons,
+                    e.source, e.thumbs, e.postedAt, e.lastSeen, e.flags, e.summary, e.coupons, e.clipCoupon, e.productUrl))
+            } else {
+                val id = dao.upsert(e)
+                fresh += e.copy(id = id)
+            }
+        }
+        // picks that no longer qualify (preferences changed, or the post left a feed we just read) go, unless saved or hidden
+        dao.all().filter { !it.saved && !it.hidden && it.itemKey !in keys && it.source in okFeeds }.map { it.id }.chunked(500).forEach { dao.deleteIds(it) }
+
+        // pings: only new standouts, never on the very first fill, at most 2 per refresh and the user's daily limit
+        var sent = 0
+        if (notify && s.discoverNotify && hadAny) {
+            val room = (s.discoverPerDay - dao.notifiedSince(now - 86_400_000L)).coerceAtLeast(0).coerceAtMost(2)
+            fresh.filter { it.score >= s.discoverNotifyMin && !it.hidden }.sortedByDescending { it.score }.take(room).forEach { d ->
+                Notifier.notifyDiscover(app, d)
+                dao.markNotified(d.id, now); sent++
+            }
+        }
+        // a fresh feed starts the "keep scrolling" pages from the top again
+        sp(app).edit().putLong("last", now).putInt("more_next", 0).apply()
+        moreLeft.value = true
+        android.util.Log.i("Discover", "posts=${posts.size} feeds=${okFeeds.size} picks=${picks.size} new=${fresh.size} pinged=$sent")
+        return Result(picks.size, fresh.size, sent, if (okFeeds.size < Discover.feedsFor(prefs).size) lastErr?.let { "Some deal feeds didn't answer ($it)" } else null)
+    }
+}
