@@ -49,6 +49,9 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
+import androidx.compose.ui.semantics.semantics
 import kotlin.math.roundToInt
 
 private val personalReasons = listOf("Because you", "Like deals you", "Goes with something", "More in ")
@@ -56,6 +59,7 @@ private const val SAVED = "__saved__"
 private const val TRENDING = "__trending__"
 private const val NEWEST = "__newest__"
 private const val DISCOUNT = "__discount__"
+private const val CODES = "__codes__"
 
 /**
  * "Hot right now": community votes earned per hour since the post, plus a bit for a big discount. Posts without votes (DealNews,
@@ -104,6 +108,7 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
             TRENDING -> picks.sortedByDescending { hotness(it, now) }
             NEWEST -> picks.sortedByDescending { it.postedAt }
             DISCOUNT -> picks.filter { (it.discountPct ?: 0) >= 5 }.sortedByDescending { it.discountPct } + picks.filter { (it.discountPct ?: 0) < 5 }.sortedByDescending { it.score }
+            CODES -> picks.filter { it.couponList.isNotEmpty() || it.clipCoupon != null || "needs-coupon" in it.flags }.sortedByDescending { it.score }
             // best first; picks read while scrolling ("keep scrolling" pages) come after the ones from the last refresh, so the list only grows at the end
             null -> picks.sortedWith(compareBy<DiscoverEntity> { if (it.firstSeen > refreshedAt) 1 else 0 }.thenByDescending { it.score })
             else -> picks.filter { it.interest == filter }
@@ -111,7 +116,7 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
     }
     // the carousel: the best picks that match the user (only in "For you" and interest views; the other views are plain ranked lists)
     val top = remember(visible, filter) {
-        if (filter == SAVED || filter == TRENDING || filter == NEWEST || filter == DISCOUNT) emptyList()
+        if (filter == SAVED || filter == TRENDING || filter == NEWEST || filter == DISCOUNT || filter == CODES) emptyList()
         else {
             val good = visible.filter { it.score >= 60 }
             val mine = good.filter { it.interest != null || !tailored }
@@ -165,6 +170,8 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
                         item { FilterChip(filter == TRENDING, { filter = if (filter == TRENDING) null else TRENDING }, label = { Text("Trending") }, leadingIcon = { Icon(Icons.Rounded.LocalFireDepartment, null, Modifier.size(16.dp)) }) }
                         item { FilterChip(filter == NEWEST, { filter = if (filter == NEWEST) null else NEWEST }, label = { Text("Newest") }, leadingIcon = { Icon(Icons.Rounded.Schedule, null, Modifier.size(16.dp)) }) }
                         item { FilterChip(filter == DISCOUNT, { filter = if (filter == DISCOUNT) null else DISCOUNT }, label = { Text("Biggest discount") }, leadingIcon = { Icon(Icons.Rounded.Percent, null, Modifier.size(16.dp)) }) }
+                        if (picks.any { it.couponList.isNotEmpty() || it.clipCoupon != null || "needs-coupon" in it.flags })
+                            item { FilterChip(filter == CODES, { filter = if (filter == CODES) null else CODES }, label = { Text("Needs a code") }, leadingIcon = { Icon(Icons.Rounded.ConfirmationNumber, null, Modifier.size(16.dp)) }) }
                         val savedN = picks.count { it.saved }
                         if (savedN > 0) item { FilterChip(filter == SAVED, { filter = if (filter == SAVED) null else SAVED }, label = { Text("Saved ($savedN)") }, leadingIcon = { Icon(Icons.Rounded.Bookmark, null, Modifier.size(16.dp)) }) }
                         items(tabs, key = { it.id }) { i -> FilterChip(filter == i.id, { filter = if (filter == i.id) null else i.id }, label = { Text("${i.emoji} ${i.label}") }) }
@@ -189,12 +196,12 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
                     }
                 }
                 if (rest.isNotEmpty()) item {
-                    SectionLabel(when (filter) { SAVED -> "Saved"; TRENDING -> "Trending now"; NEWEST -> "Newest"; DISCOUNT -> "Biggest discounts"; else -> "More for you" },
-                        when (filter) { SAVED -> null; TRENDING -> "most upvoted for how new they are"; NEWEST -> "just posted first"; DISCOUNT -> "biggest % off first"; else -> "swipe right to save, left to hide" })
+                    SectionLabel(when (filter) { SAVED -> "Saved"; TRENDING -> "Trending now"; NEWEST -> "Newest"; DISCOUNT -> "Biggest discounts"; CODES -> "Codes and coupons"; else -> "More for you" },
+                        when (filter) { SAVED -> null; TRENDING -> "most upvoted for how new they are"; NEWEST -> "just posted first"; DISCOUNT -> "biggest % off first"; CODES -> "tap a code to copy it"; else -> "swipe right to save, left to hide" })
                 }
                 items(rest, key = { it.id }) { d ->
                     SwipePick(d, onSave = { vm.toggleDiscoverSaved(d.id) }, onHide = { vm.hideDiscover(d) }, modifier = Modifier.animateItemPlacement().padding(horizontal = 16.dp)) {
-                        PickCard(d) { vm.openDiscover(d) }
+                        PickCard(d, onSave = { vm.toggleDiscoverSaved(d.id) }, onHide = { vm.hideDiscover(d) }) { vm.openDiscover(d) }
                     }
                 }
                 // keep scrolling: the next page loads as the end comes into view
@@ -216,7 +223,7 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
                 }
                 if (picks.isNotEmpty()) item {
                     Text(
-                        "Picks come from public deal feeds (Slickdeals, DealNews, Ben's Bargains), ranked by how well they match you" + (if (s.personalized) " (including what you've searched, watched, bought, saved and hidden)" else "") + ", how big the saving is, how popular they are and how fresh. Always confirm the price at the store.",
+                        "Picks come from public deal feeds (Slickdeals, DealNews, Ben's Bargains, TechBargains), ranked by how well they match you" + (if (s.personalized) " (including what you've searched, watched, bought, saved and hidden)" else "") + ", how big the saving is, how popular they are and how fresh. Always confirm the price at the store.",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
                 }
@@ -227,11 +234,12 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun SectionLabel(title: String, sub: String?) {
-    Row(Modifier.padding(start = 20.dp, end = 16.dp, top = 8.dp), verticalAlignment = Alignment.Bottom) {
-        Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        sub?.let { Spacer(Modifier.width(8.dp)); Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 2.dp)) }
+    FlowRow(Modifier.padding(start = 20.dp, end = 16.dp, top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(title, Modifier.alignByBaseline(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        sub?.let { Text(it, Modifier.alignByBaseline(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
     }
 }
 
@@ -299,11 +307,22 @@ internal fun HeroCard(d: DiscoverEntity, modifier: Modifier, onOpen: () -> Unit)
     }
 }
 
-/** Row card for the list under the carousel. */
+/**
+ * Row card for the list under the carousel. [onSave] / [onHide] add the same two actions swiping does, as a menu button and as
+ * screen-reader actions, so nothing depends on being able to swipe.
+ */
 @Composable
-internal fun PickCard(d: DiscoverEntity, onOpen: () -> Unit) {
+internal fun PickCard(d: DiscoverEntity, onSave: (() -> Unit)? = null, onHide: (() -> Unit)? = null, onOpen: () -> Unit) {
+    var menu by remember { mutableStateOf(false) }
+    val h = rememberHaptics()
+    val saveLabel = if (d.saved) "Unsave" else "Save"
     Card(
-        Modifier.fillMaxWidth().pressFx(onClick = onOpen),
+        Modifier.fillMaxWidth().pressFx(onClick = onOpen).semantics {
+            customActions = listOfNotNull(
+                onSave?.let { CustomAccessibilityAction(saveLabel) { it(); true } },
+                onHide?.let { CustomAccessibilityAction("Not interested") { it(); true } },
+            )
+        },
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = androidx.compose.foundation.BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
@@ -326,21 +345,30 @@ internal fun PickCard(d: DiscoverEntity, onOpen: () -> Unit) {
             Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 ScoreRing(d.score, 42.dp, 5.dp)
-                Text(pickLabel(d.score), style = MaterialTheme.typography.labelSmall, color = scoreColor(d.score), maxLines = 1)
+                // with large text the word under the ring would take the title's room; the ring alone says it
+                if (roomForRingLabels()) Text(pickLabel(d.score), style = MaterialTheme.typography.labelSmall, color = scoreColor(d.score), maxLines = 1)
+                if (onSave != null || onHide != null) Box {
+                    IconButton(onClick = { h.tap(); menu = true }) { Icon(Icons.Rounded.MoreHoriz, "Save or hide this pick") }
+                    DropdownMenu(menu, { menu = false }) {
+                        onSave?.let { act -> DropdownMenuItem(text = { Text(saveLabel) }, leadingIcon = { Icon(if (d.saved) Icons.Rounded.BookmarkRemove else Icons.Rounded.BookmarkAdd, null) }, onClick = { menu = false; h.confirm(); act() }) }
+                        onHide?.let { act -> DropdownMenuItem(text = { Text("Not interested") }, leadingIcon = { Icon(Icons.Rounded.VisibilityOff, null) }, onClick = { menu = false; h.reject(); act() }) }
+                    }
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PriceLine(d: DiscoverEntity, big: Boolean) {
-    Row(verticalAlignment = Alignment.Bottom) {
-        Text(money(d.price), style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+    // a wrapping row: with a large font the extra figures move to the next line instead of being squeezed letter by letter
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Text(money(d.price), Modifier.alignByBaseline(), style = if (big) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
         d.wasPrice?.takeIf { it > d.price }?.let {
-            Spacer(Modifier.width(6.dp))
-            Text(money(it), style = MaterialTheme.typography.bodySmall, textDecoration = TextDecoration.LineThrough, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(money(it), Modifier.alignByBaseline(), style = MaterialTheme.typography.bodySmall, textDecoration = TextDecoration.LineThrough, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
         }
-        if (!big) d.discountPct?.takeIf { it >= 5 }?.let { Spacer(Modifier.width(6.dp)); Text("-$it%", style = MaterialTheme.typography.labelMedium, color = Color(0xFF16A34A), fontWeight = FontWeight.Bold) }
+        if (!big) d.discountPct?.takeIf { it >= 5 }?.let { Text("-$it%", Modifier.alignByBaseline(), style = MaterialTheme.typography.labelMedium, color = Color(0xFF16A34A), fontWeight = FontWeight.Bold, maxLines = 1) }
     }
 }
 
@@ -365,7 +393,9 @@ fun pickLabel(score: Int) = when {
 internal fun DealExtras(d: DiscoverEntity, compact: Boolean) {
     val codes = d.couponList
     val needs = d.flags.split(',')
-    if (codes.isEmpty() && d.clipCoupon == null && "needs-prime" !in needs && "needs-membership" !in needs) return
+    // the post says a code or coupon is needed but does not spell it out: say so, so the price is not read as the shelf price
+    val unnamed = "needs-coupon" in needs && codes.isEmpty() && d.clipCoupon == null
+    if (!unnamed && codes.isEmpty() && d.clipCoupon == null && "needs-prime" !in needs && "needs-membership" !in needs) return
     val clip = androidx.compose.ui.platform.LocalClipboardManager.current
     val ctx = LocalContext.current
     val h = rememberHaptics()
@@ -382,6 +412,7 @@ internal fun DealExtras(d: DiscoverEntity, compact: Boolean) {
             }
         }
         d.clipCoupon?.let { amt -> Tag(if (amt.isBlank()) "Clip coupon" else "Clip $amt coupon") }
+        if (unnamed) Tag("Code needed")
         if ("needs-prime" in needs) Tag("Prime price")
         if ("needs-membership" in needs) Tag("Members only")
     }
@@ -573,7 +604,8 @@ fun DiscoverDetail(vm: AppViewModel, d: DiscoverEntity, onClose: () -> Unit) {
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
                 }
                 Text(
-                    "This deal was posted by the ${d.source} community / editors. Prices and stock change fast: the link opens the post, which links to the store.",
+                    "This deal was posted by the ${d.source} community / editors. Prices and stock change fast: " +
+                        if (d.source == "TechBargains") "the link goes to the store through the deal site." else "the link opens the post, which links to the store.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 val alertsNow by vm.alerts.collectAsState()

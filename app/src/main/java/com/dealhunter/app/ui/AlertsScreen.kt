@@ -42,6 +42,7 @@ fun AlertsScreen(vm: AppViewModel, s: AppSettings, onEdit: (Long) -> Unit) {
     var confirmDelete by remember { mutableStateOf<AlertEntity?>(null) }
     val enabled = alerts.count { it.enabled }
     val shell = LocalShell.current
+    val context = LocalContext.current
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -68,8 +69,11 @@ fun AlertsScreen(vm: AppViewModel, s: AppSettings, onEdit: (Long) -> Unit) {
                 ) { Button(onClick = { onEdit(-1) }) { Icon(Icons.Rounded.Add, null); Spacer(Modifier.width(8.dp)); Text("Create alert") } }
             }
             items(alerts, key = { it.id }) { a ->
+                val quietWait = if (s.adaptiveChecks && a.enabled) remember(a.id, a.lastCheckedAt, s.intervalMin) {
+                    com.dealhunter.app.engine.Pacing.dueAfterMin(s.intervalMin, com.dealhunter.app.engine.PaceStore.quiet(context, a.id))
+                } else s.intervalMin
                 AlertCard(
-                    a, best = deals.filter { it.alertId == a.id }.maxOfOrNull { it.score },
+                    a, slowedTo = quietWait.takeIf { it > s.intervalMin }, best = deals.filter { it.alertId == a.id }.maxOfOrNull { it.score },
                     onToggle = { vm.setAlertEnabled(a.id, it) },
                     onThreshold = { vm.setThreshold(a.id, it) },
                     onEdit = { onEdit(a.id) }, onDelete = { confirmDelete = a },
@@ -167,7 +171,7 @@ private fun StoreCheckCard(shell: Shell) {
  */
 @Composable
 private fun AlertCard(
-    a: AlertEntity, best: Int?, onToggle: (Boolean) -> Unit, onThreshold: (Int) -> Unit,
+    a: AlertEntity, slowedTo: Int?, best: Int?, onToggle: (Boolean) -> Unit, onThreshold: (Int) -> Unit,
     onEdit: () -> Unit, onDelete: () -> Unit, onCheck: () -> Unit, onFixQuery: (String) -> Unit,
 ) {
     var threshold by remember(a.id, a.minScore) { mutableFloatStateOf(a.minScore.toFloat()) }
@@ -205,6 +209,10 @@ private fun AlertCard(
                     Text(msg, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
                     TextButton(onClick = { onFixQuery(fix) }) { Text("Use it") }
                 }
+            }
+            slowedTo?.let {
+                Text("Nothing has changed lately, so it is checked every ${intervalLabel(it)} for now.", Modifier.padding(top = 6.dp),
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(

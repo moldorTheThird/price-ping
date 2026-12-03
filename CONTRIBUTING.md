@@ -16,9 +16,9 @@ Thanks for helping. Bug reports, store-reader fixes and accessibility work are e
 
 Requirements: JDK 17 and the Android SDK (platform 34, build-tools 34.0.0).
 
-1. Create `local.properties` with `sdk.dir=/path/to/Android/sdk`.
-2. `gradle.properties` has two lines specific to the maintainer's PC: `org.gradle.java.home` (point it at your JDK 17, or delete it)
-   and `dh.buildDir` (delete it to use the normal `build/` folders). Don't include your own values in a pull request.
+1. Create `local.properties` with `sdk.dir=/path/to/Android/sdk` (optionally `dh.buildDir=...` to put build output elsewhere,
+   for example outside a synced folder).
+2. Point `JAVA_HOME` at your JDK 17.
 3. `./gradlew assembleDebug` (`gradlew.bat` on Windows). Without `keystore.properties`, release builds are signed with the debug key.
 
 ## Where things are
@@ -42,7 +42,16 @@ them against your own captures, save pages under the file names the tests ask fo
 `PP_SNAPSHOTS=<folder of saved .html>` for the snapshot replays. Keep those files local. If a change fixes a store reader, add a test with
 a **small hand-written snippet** of the markup (see `lab/src/test/kotlin/Release215Test.kt`) instead of a captured page.
 
-**On-device self-test**: install the app, then Settings > Run self-test. Several checks read live stores, so they need a network
+**Screen tests**: `./gradlew :app:testDebugUnitTest` draws the shared screen pieces on the desktop (Robolectric, no phone or
+emulator) and checks what they say to a screen reader, what can be tapped, and how they cope with very large text.
+
+A GitHub Actions workflow that runs both on every push and pull request is ready in `docs/ci/tests.yml`; it is not switched on until it
+is copied to `.github/workflows/`.
+
+**Skipped desktop tests**: seven or more tests report as skipped without local data. Their data is either captured store pages
+(`lab/fixtures/*.html.gz`, `PP_SNAPSHOTS`) or the review data sets (`PP_REVIEW_DATA`); none of it is in the repository.
+
+**On-device self-test**: install the app, then Settings > Data & setup > Run self-test. Several checks read live stores, so they need a network
 connection and can fail when a store throttles or changes; say which failed and why in your pull request.
 
 **Review model**: `lab reviewfit` retrains `TextModel.kt`. It reads data sets from the folder in `PP_REVIEW_ROOT` (see

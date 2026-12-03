@@ -180,7 +180,13 @@ object Notifier {
             val notes = decodeBreakdown(d.breakdown).flags
             val why = notes.firstOrNull { it.startsWith("i:Worth a ping: ") }?.removePrefix("i:Worth a ping: ")
             val confirmed = notes.any { it.startsWith("i:Price confirmed") || it.startsWith("i:The search card said") }
-            val more = listOfNotNull(why?.let { "Why: $it" }, if (confirmed) "Price checked on the store's page" else null).joinToString("\n")
+            val checked = when {
+                confirmed -> "Price checked on the store's page"
+                d.retailerId == "feeds" -> "Community-reported price: confirm it at the store"
+                d.retailerId == "demo" -> null
+                else -> "Price not checked on the store's page"
+            }
+            val more = listOfNotNull(why?.let { "Why: $it" }, checked).joinToString("\n")
             val n = NotificationCompat.Builder(ctx, channelFor(ctx, alert.soundUri))
                 .setSmallIcon(R.drawable.ic_stat_deal)
                 .setContentTitle("Deal ${d.score}/100 - ${alert.name}")
@@ -270,6 +276,7 @@ class CheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
         if (inQuietHours(s, now.hour * 60 + now.minute)) return Result.success()
         val pm = applicationContext.getSystemService(PowerManager::class.java)
         if (s.pauseOnBatterySaver && pm.isPowerSaveMode) return Result.success()
+        val started = System.currentTimeMillis()
         return try {
             val r = app.checker.run(force = inputData.getBoolean("force", false))
             android.util.Log.i("DealWorker", "background run: alerts=${r.alertsChecked} listings=${r.listings} notified=${r.notified} errors=${r.errors.size}")
@@ -277,6 +284,7 @@ class CheckWorker(ctx: Context, params: WorkerParameters) : CoroutineWorker(ctx,
             runCatching { com.dealhunter.app.engine.PurchaseWatch.run(app) }.onFailure { android.util.Log.w("DealWorker", "purchases: ${it.message}") }
             runCatching { com.dealhunter.app.engine.DiscoverEngine.maybeRefresh(app) }.onFailure { android.util.Log.w("DealWorker", "discover: ${it.message}") }
             runCatching { com.dealhunter.app.engine.DataManager.maybeRun(app) }.onFailure { android.util.Log.w("DealWorker", "storage: ${it.message}") }
+            com.dealhunter.app.engine.WorkLog.add(app, checks = r.alertsChecked, seconds = ((System.currentTimeMillis() - started) / 1000).toInt())
             Result.success()
         } catch (e: Exception) {
             if (runAttemptCount < 2) Result.retry() else Result.success()

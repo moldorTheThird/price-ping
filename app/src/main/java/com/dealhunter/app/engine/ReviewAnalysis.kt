@@ -164,10 +164,23 @@ object ReviewAnalysis {
     private fun day(ms: Long): String = java.text.SimpleDateFormat("MMM d", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(ms))
     private fun of(n: Int, total: Int) = if (n == total) "All $total" else "$n of $total"
 
+    /** How many flagged reviews a report keeps (the screen shows the first few and offers the rest). */
+    const val MAX_FLAGGED = 25
+
     fun isIncentiveText(s: String) = incentiveRx.containsMatchIn(s)
     private val labelRx = Regex("""\[?\s*this review was collected as part of a promotion\.?\s*\]?|\[?\s*incentivi[sz]ed review\s*\]?|originally (?:posted|published) (?:on|at) [a-z0-9.\- ]{2,40}\.?|vine customer review of free product""", RegexOption.IGNORE_CASE)
 
-    fun analyze(d: ReviewData, now: Long = System.currentTimeMillis()): ReviewReport {
+    /** The same wording, whoever posted it and however it was spaced or punctuated. null for reviews too short to be telling. */
+    fun fingerprint(text: String): String? {
+        val w = TextCues.words(text)
+        if (w.size < REUSE_MIN_WORDS) return null
+        val md = java.security.MessageDigest.getInstance("SHA-1").digest(w.take(60).joinToString(" ").toByteArray())
+        return md.take(10).joinToString("") { "%02x".format(it) }
+    }
+    const val REUSE_MIN_WORDS = 12
+
+    /** [seenElsewhere]: fingerprints of reviews read earlier on the pages of *different* products. */
+    fun analyze(d: ReviewData, now: Long = System.currentTimeMillis(), seenElsewhere: Set<String> = emptySet()): ReviewReport {
         // the same review can appear twice on a page (top review + list); identical author+text+date is one review
         val revs = d.reviews.filter { it.text.isNotBlank() || !it.title.isNullOrBlank() }
             .distinctBy { (it.author ?: "") + "|" + normText(it.text).take(300) + "|" + (it.date ?: 0) + "|" + (it.title ?: "") }
@@ -255,7 +268,8 @@ object ReviewAnalysis {
         // --- 4. wording that reads like a bot or template
         val susp = DoubleArray(n) { if (wordsOf[it].size >= 4) TextCues.suspicion(texts[it], revs[it].rating) else 0.0 }
         val scored = (0 until n).count { wordsOf[it].size >= 4 }
-        val botIdx = (0 until n).filter { susp[it] >= TextCues.THRESHOLD }
+        val line = TextCues.thresholdFor(d.productTitle)
+        val botIdx = (0 until n).filter { susp[it] >= line }
         // genuine reviews cross the line about 4% (Amazon-style) to 12% (phones, hotels) of the time in the lab: a few flags prove nothing
         val baseline = max(TextCues.BASELINE, 0.08)
         var naturalWording = false
@@ -423,6 +437,18 @@ object ReviewAnalysis {
                 "${stars(avg)} from ${d.count ?: n} reviews, and none of the $n reviews read gives fewer than 4 stars. Real products collect some bad experiences; boosted ones often don't.",
                 -6, "near-perfect rating with no complaints in the sample")
 
+        // --- 18. word-for-word reviews seen before on a different product (a reviewer or seller reusing text across listings)
+        if (seenElsewhere.isNotEmpty()) {
+            val again = (0 until n).filter { !revs[it].syndicated && fingerprint(revs[it].text)?.let { f -> f in seenElsewhere } == true }
+            if (again.isNotEmpty()) {
+                signals += Signal("reused", "Same review on another product",
+                    "${again.size} review${if (again.size == 1) "" else "s"} here ${if (again.size == 1) "repeats" else "repeat"}, word for word, a review you checked on a different product. People do not write one review for two things; review sellers and bots reuse text.",
+                    -min(20, 5 + 5 * again.size), "${again.size} review${if (again.size == 1) " was" else "s were"} also on another product",
+                    again.take(2).map { "\"${excerpt(texts[it], 110)}\"" })
+                again.forEach { weight[it] *= 0.3; why[it] += "also posted on another product" }
+            }
+        }
+
         // reassurance: the evidence a real crowd leaves
         if (naturalWording) signals += Signal("natural", "Wording reads like real customers", "Few reviews read like templates or machine writing, and many give specifics.", 2)
         if (steady) signals += Signal("steady", "Reviews arrive steadily", "Reviews are spread over time with no burst.", 2)
@@ -469,7 +495,7 @@ object ReviewAnalysis {
         val rewardOnly = (0 until n).filter { why[it].toList() == listOf("written for a reward") }.drop(3).toSet()
         val flagged = (0 until n).filter { why[it].isNotEmpty() && it !in rewardOnly }
             .sortedWith(compareByDescending<Int> { why[it].size }.thenBy { weight[it] })
-            .take(8).map { Flagged(excerpt(texts[it], 220), revs[it].rating, why[it].toList()) }
+            .take(MAX_FLAGGED).map { Flagged(excerpt(texts[it], 220), revs[it].rating, why[it].toList()) }
 
         if (d.count != null && d.count < 10) notes += "Only ${d.count} review${if (d.count == 1) "" else "s"} in total, so any judgement is tentative."
         if (n == 0 && (d.count ?: 0) > 0) notes += "The store page showed the rating but none of the review texts."

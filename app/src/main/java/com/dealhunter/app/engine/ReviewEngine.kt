@@ -92,7 +92,7 @@ object ReviewEngine {
                 val n = if (extra.isNotEmpty()) d.notes.filterNot { it.startsWith("Amazon shows full reviews only") } else d.notes
                 d.copy(productTitle = ReviewPages.cleanTitle(live.snap?.title ?: d.productTitle ?: title), notes = (n + notes).distinct())
             }
-            val rep = ReviewAnalysis.analyze(data, now)
+            val rep = ReviewMemory.analyze(com.dealhunter.app.net.Ctx.app, data, now)
             val e = save(db, rep, url, itemKey, title, origin)
             applyToDeals(db, settings, e, url0)
             Outcome(e, rep, null)
@@ -106,7 +106,7 @@ object ReviewEngine {
         val link = url?.let { ReviewPages.cleanUrl(it) }
         val d = ReviewPages.parsePasted(text, link ?: "")
         if (d.reviews.size < 2) return@withContext Outcome(null, null, "Couldn't find at least 2 reviews in that text. Copy whole reviews (with their star ratings if the page shows them).")
-        val rep = ReviewAnalysis.analyze(d.copy(productTitle = d.productTitle ?: link?.let { ReviewPages.storeName(it) + " product" }), System.currentTimeMillis())
+        val rep = ReviewMemory.analyze(com.dealhunter.app.net.Ctx.app, d.copy(productTitle = d.productTitle ?: link?.let { ReviewPages.storeName(it) + " product" }), System.currentTimeMillis())
         val key = "pasted:" + Integer.toHexString(text.trim().hashCode()) + ":" + text.length
         val e = save(db, rep, key, null, "Pasted reviews (${d.reviews.size})" + (link?.let { " - " + ReviewPages.storeName(it) } ?: ""), "pasted")
         Outcome(e, rep, null)

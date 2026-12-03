@@ -14,6 +14,8 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -29,7 +31,10 @@ fun ScoreRing(score: Int, size: Dp = 56.dp, stroke: Dp = 6.dp) {
     androidx.compose.runtime.LaunchedEffect(score) {
         if (Motion.on) sweep.animateTo(score.toFloat(), androidx.compose.animation.core.tween(650, easing = androidx.compose.animation.core.FastOutSlowInEasing)) else sweep.snapTo(score.toFloat())
     }
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+    // the number is sized to the ring, not to the system font size: a larger font must not push it out of the circle
+    val textSize = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.33f).toSp() }
+    val spoken = "Score $score out of 100"
+    Box(Modifier.size(size).clearAndSetSemantics { contentDescription = spoken }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val sw = stroke.toPx()
             val inset = sw / 2
@@ -37,9 +42,13 @@ fun ScoreRing(score: Int, size: Dp = 56.dp, stroke: Dp = 6.dp) {
             drawArc(track, 0f, 360f, false, Offset(inset, inset), arcSize, style = Stroke(sw))
             drawArc(color, -90f, 360f * sweep.value / 100f, false, Offset(inset, inset), arcSize, style = Stroke(sw, cap = StrokeCap.Round))
         }
-        Text("$score", fontWeight = FontWeight.Bold, fontSize = (size.value * 0.33f).sp, color = MaterialTheme.colorScheme.onSurface)
+        Text("$score", fontWeight = FontWeight.Bold, fontSize = textSize, maxLines = 1, color = MaterialTheme.colorScheme.onSurface)
     }
 }
+
+/** False once the system font is large enough that a label beside a card's title would squeeze the title. */
+@Composable
+fun roomForRingLabels(): Boolean = androidx.compose.ui.platform.LocalDensity.current.fontScale < 1.3f
 
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {

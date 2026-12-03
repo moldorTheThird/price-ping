@@ -45,7 +45,8 @@ object LiveProduct {
             val req = Request.Builder().url(url).header("User-Agent", Http.UA)
                 .header("Accept", "text/html,application/xhtml+xml").header("Accept-Language", "en-US,en;q=0.9")
                 .apply { cookiesFor(url)?.let { header("Cookie", it) } }.build()
-            val r = Http.fetch(req)
+            val touchy = background && com.dealhunter.app.engine.PriceVerify.touchyHost(pageHost(url))
+            val r = Http.fetch(req, if (touchy) 5_000 else 0)
             when {
                 r.code in listOf(403, 429, 503) -> blocked = true
                 r.code in 200..299 -> {

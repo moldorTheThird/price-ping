@@ -93,7 +93,7 @@ object SearchEngine {
                                     if (st.id != src.id) st
                                     else if (err != null && list.isEmpty()) st.copy(state = ERROR, note = err)
                                     else if (list.isEmpty()) st.copy(state = EMPTY)
-                                    else st.copy(state = DONE, count = list.size)
+                                    else st.copy(state = DONE, count = list.size, note = err)
                                 }
                                 state.value = State(raw, parsed, true, stores, evaluate(), started)
                             }

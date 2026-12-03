@@ -58,7 +58,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val since = System.currentTimeMillis() - 400L * 86_400_000
             // a search result has no alert: its history is the same product's readings under any alert (if one tracks it)
             if (d.alertId < 0) return@withContext a.db.prices().pointsAnyAlert(d.itemKey, since).map { com.dealhunter.app.engine.PriceInsight.Pt(it.ts, it.price) } to emptyList()
-            a.db.prices().points(d.alertId, d.itemKey, since).map { com.dealhunter.app.engine.PriceInsight.Pt(it.ts, it.price) } to
+            // while this alert's own history is short, readings of the same listing under other alerts fill it in
+            val own = a.db.prices().points(d.alertId, d.itemKey, since)
+            val readings = if (own.size >= 3) own else a.db.prices().pointsAnyAlert(d.itemKey, since).distinctBy { it.ts to it.price }.let { if (it.size > own.size) it else own }
+            readings.map { com.dealhunter.app.engine.PriceInsight.Pt(it.ts, it.price) } to
                 a.db.prices().points(d.alertId, "__market__", since).map { com.dealhunter.app.engine.PriceInsight.Pt(it.ts, it.price) }
         }
 
@@ -275,6 +278,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val rename = cur.name.trim().equals(cur.query.trim(), ignoreCase = true)
         a.db.alerts().upsert(cur.copy(query = query, name = if (rename) query else cur.name, hint = null))
         com.dealhunter.app.engine.StoreYield.forget(a, cur.id)       // the stores that came back empty for the typo get asked again
+        com.dealhunter.app.engine.PaceStore.forget(a, cur.id)
+        a.db.listings().retireAll(cur.id)
         message.tryEmit("Search changed to \"$query\" - checking it now")
         runNow(cur.id)
     }
@@ -287,6 +292,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }?.let { dup -> message.tryEmit("You already have this alert (\"${dup.name}\")"); return@launch }
         // editing an alert's search: whatever the stores' empty answers to the old words taught the app no longer applies
         if (alert.id != 0L && a.db.alerts().get(alert.id)?.query?.trim()?.equals(alert.query.trim(), true) == false) com.dealhunter.app.engine.StoreYield.forget(a, alert.id)
+        // an edited search or filter: its old results and its quiet streak no longer apply
+        val before = if (alert.id != 0L) a.db.alerts().get(alert.id) else null
+        if (before != null) {
+            com.dealhunter.app.engine.PaceStore.forget(a, alert.id)
+            if (!before.query.trim().equals(alert.query.trim(), true) || before.excludeTerms != alert.excludeTerms || before.minPrice != alert.minPrice ||
+                before.maxPrice != alert.maxPrice || before.condition != alert.condition || before.retailers != alert.retailers) a.db.listings().retireAll(alert.id)
+        }
         val id = a.db.alerts().upsert(alert).let { if (alert.id != 0L) alert.id else it }
         Scheduler.sync(a)
         if (alert.enabled) runNow(id)
@@ -296,6 +308,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         a.db.listings().deleteForAlert(id)
         a.db.prices().deleteForAlert(id); a.db.dismissals().deleteForAlert(id)
         a.db.alerts().delete(id)
+        com.dealhunter.app.engine.PaceStore.forget(a, id)
         Scheduler.sync(a)
     }
 
@@ -568,6 +581,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearReviews() = viewModelScope.launch {
         val all = a.db.reviews().since(0)
         a.db.reviews().deleteAll()
+        com.dealhunter.app.engine.ReviewMemory.clear(a)
         reviewOpen.value = null
         all.forEach { e ->
             a.db.listings().byKeyOrUrl(e.itemKey ?: "\u0000", e.url).forEach { l ->

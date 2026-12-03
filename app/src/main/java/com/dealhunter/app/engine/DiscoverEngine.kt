@@ -58,6 +58,12 @@ object DiscoverEngine {
         refresh(app, notify = true)
     }
 
+    private fun refOf(p: Discover.Pick) = DealMatch.Ref(p.post.listing.title, p.post.listing.seller, p.post.listing.price)
+    private fun hiddenRefs(all: List<DiscoverEntity>) = all.filter { it.hidden }.map { DealMatch.Ref(it.title, it.store, it.price) }
+    private fun known(all: List<DiscoverEntity>) = DealMatch.Index<DiscoverEntity>().also { ix ->
+        all.sortedByDescending { it.saved }.forEach { ix.add(DealMatch.Ref(it.title, it.store, it.price), it) }
+    }
+
     private fun entityOf(p: Discover.Pick, prev: DiscoverEntity?, now: Long): DiscoverEntity {
         val l = p.post.listing
         return DiscoverEntity(
@@ -98,8 +104,9 @@ object DiscoverEngine {
                         val now = System.currentTimeMillis()
                         val xml = try { FeedCache.get(f) } catch (e: CancellationException) { throw e } catch (e: Exception) { null } ?: continue
                         val posts = DealFeeds.parsePosts(xml, f, now)
-                        for (p in Discover.rank(posts, prefs, dao.hiddenKeys().toSet(), now)) {
-                            if (dao.find(p.key) != null) continue
+                        val have = known(dao.all())
+                        for (p in Discover.rank(posts, prefs, dao.hiddenKeys().toSet(), now, hiddenRefs(dao.all()))) {
+                            if (dao.find(p.key) != null || have.find(refOf(p)) != null) continue
                             dao.upsert(entityOf(p, null, now)); added++
                         }
                     }
@@ -125,6 +132,7 @@ object DiscoverEngine {
         val posts = ArrayList<DealFeeds.Post>()
         val okFeeds = HashSet<String>()
         var lastErr: String? = null
+        var failed = 0
         // one feed at a time (the sites ask for a pause between requests); cached copies are reused for 10-30 minutes
         for (f in Discover.feedsFor(prefs)) {
             try {
@@ -133,19 +141,24 @@ object DiscoverEngine {
                 FeedCache.noteUpcoming(DealFeeds.parseUpcoming(xml, f, now))
                 okFeeds += f.name
             } catch (e: CancellationException) { throw e
-            } catch (e: Exception) { lastErr = e.message ?: e.javaClass.simpleName }
+            } catch (e: Exception) { failed++; lastErr = f.name }
         }
-        if (okFeeds.isEmpty()) return Result(0, 0, 0, "Couldn't reach the deal feeds" + (lastErr?.let { " ($it)" } ?: "") + ". Check your connection and try again.")
+        if (okFeeds.isEmpty()) return Result(0, 0, 0, "Couldn't reach the deal feeds. Check your connection and try again.")
 
         val caps = DataManager.caps(app)
         val hadAny = dao.count() > 0
-        val picks = Discover.rank(posts, prefs, dao.hiddenKeys().toSet(), now).take(minOf(caps.discoverMax, 150))
+        val before = dao.all()
+        val picks = Discover.rank(posts, prefs, dao.hiddenKeys().toSet(), now, hiddenRefs(before)).take(minOf(caps.discoverMax, 150))
         val fresh = ArrayList<DiscoverEntity>()
         val keys = HashSet<String>()
+        val have = known(before)
+        val taken = HashSet<Long>()
+        val exact = picks.mapNotNull { dao.find(it.key)?.id }.toSet()
         for (p in picks) {
-            val l = p.post.listing
-            keys += p.key
-            val prev = dao.find(p.key)
+            // the same deal may be stored under another site's wording: update that pick (it may be saved) instead of adding a twin
+            val prev = dao.find(p.key) ?: have.find(refOf(p))?.takeIf { it.id !in exact && it.id !in taken && it.source != p.post.feed.name }?.let { dao.byId(it.id) }
+            prev?.let { taken += it.id }
+            keys += prev?.itemKey ?: p.key
             val e = entityOf(p, prev, now)
             if (prev != null) {
                 // the user may save / hide this pick while the refresh runs: only its content is written back
@@ -172,6 +185,7 @@ object DiscoverEngine {
         sp(app).edit().putLong("last", now).putInt("more_next", 0).apply()
         moreLeft.value = true
         android.util.Log.i("Discover", "posts=${posts.size} feeds=${okFeeds.size} picks=${picks.size} new=${fresh.size} pinged=$sent")
-        return Result(picks.size, fresh.size, sent, if (okFeeds.size < Discover.feedsFor(prefs).size) lastErr?.let { "Some deal feeds didn't answer ($it)" } else null)
+        // one quiet feed among several is not worth a warning on the screen
+        return Result(picks.size, fresh.size, sent, if (failed >= 2) "Some deal feeds didn't answer (including $lastErr)" else null)
     }
 }

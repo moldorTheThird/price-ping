@@ -19,8 +19,8 @@ android {
         applicationId = "com.dealhunter.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 29
-        versionName = "2.5.5"
+        versionCode = 30
+        versionName = "2.6.0"
     }
 
     signingConfigs {
@@ -47,6 +47,8 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     buildFeatures { compose = true }
+    // screen tests run on the desktop (Robolectric), with the app's real resources
+    testOptions { unitTests.isIncludeAndroidResources = true }
     composeOptions { kotlinCompilerExtensionVersion = "1.5.14" }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
@@ -76,5 +78,11 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     debugImplementation("androidx.compose.ui:ui-tooling")
+
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.robolectric:robolectric:4.12.2")
+    testImplementation(composeBom)
+    testImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
 }
 

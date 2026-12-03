@@ -22,6 +22,8 @@ data class AppSettings(
     val chargingOnly: Boolean = false,
     val pauseOnBatterySaver: Boolean = true,
     val allowBrowserFallback: Boolean = true,
+    /** Alerts whose results have not changed for a while are checked less often. */
+    val adaptiveChecks: Boolean = true,
     val quietEnabled: Boolean = false,
     val quietStart: Int = 22 * 60,   // minutes from midnight
     val quietEnd: Int = 7 * 60,
@@ -104,6 +106,7 @@ class SettingsRepo(private val ctx: Context) {
         val chargingOnly = booleanPreferencesKey("chargingOnly")
         val pauseSaver = booleanPreferencesKey("pauseSaver")
         val browserFb = booleanPreferencesKey("browserFb")
+        val adaptive = booleanPreferencesKey("adaptive")
         val quietOn = booleanPreferencesKey("quietOn")
         val quietStart = intPreferencesKey("quietStart")
         val quietEnd = intPreferencesKey("quietEnd")
@@ -140,9 +143,11 @@ class SettingsRepo(private val ctx: Context) {
         val apiOn = stringSetPreferencesKey("apiEnabled")
     }
 
-    val flow: Flow<AppSettings> = ctx.store.data.map { p ->
+    val flow: Flow<AppSettings> = ctx.store.data.map { read(it) }
+
+    private fun read(p: Preferences): AppSettings {
         val d = AppSettings()
-        AppSettings(
+        return AppSettings(
             onboarded = p[K.onboarded] ?: d.onboarded,
             themeMode = p[K.themeMode] ?: d.themeMode,
             amoled = p[K.amoled] ?: d.amoled,
@@ -153,6 +158,7 @@ class SettingsRepo(private val ctx: Context) {
             chargingOnly = p[K.chargingOnly] ?: d.chargingOnly,
             pauseOnBatterySaver = p[K.pauseSaver] ?: d.pauseOnBatterySaver,
             allowBrowserFallback = p[K.browserFb] ?: d.allowBrowserFallback,
+            adaptiveChecks = p[K.adaptive] ?: d.adaptiveChecks,
             quietEnabled = p[K.quietOn] ?: d.quietEnabled,
             quietStart = p[K.quietStart] ?: d.quietStart,
             quietEnd = p[K.quietEnd] ?: d.quietEnd,
@@ -195,9 +201,8 @@ class SettingsRepo(private val ctx: Context) {
     suspend fun current(): AppSettings = flow.first()
 
     suspend fun update(block: (AppSettings) -> AppSettings) {
-        val old = current()
-        val n = block(old)
         ctx.store.edit { p ->
+            val n = block(read(p))
             p[K.onboarded] = n.onboarded
             p[K.themeMode] = n.themeMode
             p[K.amoled] = n.amoled
@@ -208,6 +213,7 @@ class SettingsRepo(private val ctx: Context) {
             p[K.chargingOnly] = n.chargingOnly
             p[K.pauseSaver] = n.pauseOnBatterySaver
             p[K.browserFb] = n.allowBrowserFallback
+            p[K.adaptive] = n.adaptiveChecks
             p[K.quietOn] = n.quietEnabled
             p[K.quietStart] = n.quietStart
             p[K.quietEnd] = n.quietEnd

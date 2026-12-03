@@ -90,8 +90,13 @@ object Discover {
 
     const val MAX_AGE_DAYS = 7
 
-    fun rank(posts: List<DealFeeds.Post>, prefs: Prefs, hidden: Set<String> = emptySet(), now: Long = System.currentTimeMillis()): List<Pick> {
+    fun rank(
+        posts: List<DealFeeds.Post>, prefs: Prefs, hidden: Set<String> = emptySet(), now: Long = System.currentTimeMillis(),
+        /** Picks the user hid, as deals: another site's wording of one of them stays hidden too. */
+        hiddenDeals: List<DealMatch.Ref> = emptyList(),
+    ): List<Pick> {
         val avoid = prefs.avoid
+        val hiddenIndex = DealMatch.Index<Boolean>().also { ix -> hiddenDeals.forEach { ix.add(it, true) } }
         val chosen = interests.filter { it.id in prefs.interests }
         val out = LinkedHashMap<String, Pick>()
         val taste = prefs.taste?.takeIf { !it.isEmpty }
@@ -101,6 +106,7 @@ object Discover {
             val l = post.listing
             val key = keyOf(post)
             if (key in hidden || l.url in hidden) continue
+            if (hiddenDeals.isNotEmpty() && hiddenIndex.find(DealMatch.Ref(l.title, l.seller, l.price)) != null) continue
             val text = l.title + " " + post.rawTitle
             val catText = post.category.orEmpty()
             // hard filters: words the user never wants, their price cap, refurbished/used if they said no
@@ -182,11 +188,36 @@ object Discover {
             if (prev == null || pick.score > prev.score) out[key] = pick
         }
         val order = compareByDescending<Pick> { it.score }.thenByDescending { it.post.postedAt ?: 0L }
-        val all = if (taste != null) varied(out.values.sortedWith(order), topicOf) else out.values.toList()
+        val unique = merged(out.values.sortedWith(order))
+        val all = if (taste != null) varied(unique.sortedWith(order), topicOf) else unique
         if (prefs.isEmpty) return all.sortedWith(order)
         // trending deals season the list, they don't take it over: about a third as many as the user's own matches (4..12)
         val (mine, trending) = all.partition { it.interest != null }
         return (mine + trending.sortedWith(order).take((mine.size / 3).coerceIn(4, 12))).sortedWith(order)
+    }
+
+    /**
+     * The same deal worded differently by two sites: keep the better-scored copy, say where else it is posted, and keep any promo code
+     * only the other one mentions. [sorted]: best first.
+     */
+    private fun merged(sorted: List<Pick>): List<Pick> {
+        val index = DealMatch.Index<Int>()
+        val keep = ArrayList<Pick>(sorted.size)
+        for (p in sorted) {
+            val ref = DealMatch.Ref(p.post.listing.title, p.post.listing.seller, p.post.listing.price)
+            val at = index.find(ref)
+            if (at == null) { index.add(ref, keep.size); keep += p; continue }
+            val kept = keep[at]
+            // one site posting two near-identical deals means two deals (two colours, say); exact repeats were dropped by key already
+            if (p.post.feed.name == kept.post.feed.name) { keep += p; continue }
+            val also = "Also posted on ${p.post.feed.name}"
+            val codes = (kept.post.coupons + p.post.coupons).distinct().take(3)
+            keep[at] = kept.copy(
+                post = if (codes == kept.post.coupons) kept.post else kept.post.copy(coupons = codes),
+                reasons = if (also in kept.reasons) kept.reasons else kept.reasons + also,
+            )
+        }
+        return keep
     }
 
     /** Five SSDs in a row is not a personal feed: each further pick on the same topic ranks a little lower. */

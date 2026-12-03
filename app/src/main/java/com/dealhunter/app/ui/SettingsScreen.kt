@@ -121,7 +121,7 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onPage:
             HubRow(Icons.Rounded.Storage, "Data & setup", "Storage, self-test, clear history") { onPage(SettingsPage.DATA) }
         }
         Text(
-            "Price Ping 2.5.5" + if (com.dealhunter.app.net.Dev.enabled) "  (developer mode)" else "",
+            "Price Ping 2.6.0" + if (com.dealhunter.app.net.Dev.enabled) "  (developer mode)" else "",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp).clickable {
                 verTaps++
@@ -331,6 +331,8 @@ private fun CheckingPage(vm: AppViewModel, s: AppSettings, onBack: () -> Unit) {
         }
         SectionTitle("Battery & data")
         SettingsCard {
+            SettingRow("Slow down quiet alerts", "An alert whose results have not changed for a while is checked less often (at most every 3 hours). Any change, edit or big sale brings it back; Check now always checks at once.",
+                trailing = { Switch(s.adaptiveChecks, { c -> vm.updateSettings { it.copy(adaptiveChecks = c) } }) })
             SettingRow("Wi-Fi only", "Never use mobile data", trailing = { Switch(s.wifiOnly, { c -> vm.updateSettings(true) { it.copy(wifiOnly = c) } }) })
             SettingRow("Only while charging", "Zero battery impact from checks", trailing = { Switch(s.chargingOnly, { c -> vm.updateSettings(true) { it.copy(chargingOnly = c) } }) })
             SettingRow("Pause in Battery Saver", "Skip checks while Android's Battery Saver is on", trailing = { Switch(s.pauseOnBatterySaver, { c -> vm.updateSettings { it.copy(pauseOnBatterySaver = c) } }) })
@@ -344,6 +346,23 @@ private fun CheckingPage(vm: AppViewModel, s: AppSettings, onBack: () -> Unit) {
                 ctx.startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             })
             SettingRow("Run background job now", "Queues the real background worker once (same constraints as scheduled checks)", Modifier.clickable { vm.runBackgroundJobNow() })
+        }
+        SectionTitle("Background work, last 7 days")
+        SettingsCard {
+            val w = remember { com.dealhunter.app.engine.WorkLog.week(ctx) }
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                if (w.checks + w.renders + w.skipped == 0) Text("Nothing recorded yet.", style = MaterialTheme.typography.bodyMedium)
+                else {
+                    Text(if (w.checks == 0) "No background alert checks yet" else "${count(w.checks, "alert check")} in the background, " +
+                        (if (w.seconds < 60) "under a minute of work" else "about ${count(Math.round(w.seconds / 60f), "minute")} of work"), style = MaterialTheme.typography.bodyMedium)
+                    Text("${count(w.renders, "page")} loaded in the hidden browser (the costly kind, including ones you asked for)", style = MaterialTheme.typography.bodyMedium)
+                    if (w.skipped > 0) Text("${count(w.skipped, "check")} skipped because the alert was quiet", style = MaterialTheme.typography.bodyMedium)
+                }
+                Text("Android does not let an app read its own battery use; the system's figure is one tap below.", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            SettingRow("Price Ping's battery use", "Open Android's page for this app", Modifier.clickable {
+                ctx.startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:${ctx.packageName}")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            })
         }
     }
     timeEdit?.let { which -> QuietTimeDialog(vm, s, which) { timeEdit = null } }

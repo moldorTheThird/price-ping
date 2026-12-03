@@ -120,12 +120,13 @@ object HostPacer {
     private val lock = kotlinx.coroutines.sync.Mutex()
     private val last = HashMap<String, Long>()
 
-    suspend fun await(url: String) {
+    /** [extraMs]: more room still, for a background product-page read at a store that is quick to show a bot check. */
+    suspend fun await(url: String, extraMs: Long = 0) {
         val host = runCatching { java.net.URI(url).host.orEmpty().removePrefix("www.") }.getOrDefault("")
         if (host.isEmpty()) return
         val wait = lock.withLock {
             val now = System.currentTimeMillis()
-            val at = maxOf(now, (last[host] ?: 0L) + 2_500L + (Math.random() * 2_000).toLong())
+            val at = maxOf(now, (last[host] ?: 0L) + 2_500L + extraMs + (Math.random() * 2_000).toLong())
             last[host] = at
             at - now
         }
@@ -191,6 +192,7 @@ object WebFetcher {
     suspend fun render(url: String, timeoutMs: Long = 30_000, scroll: Boolean = true, viewport: Boolean = true,
                        lazyCards: Boolean = lazyCards(url)): String? {
         HostPacer.await(url)
+        com.dealhunter.app.engine.WorkLog.add(Ctx.app, renders = 1)
         return renderNow(url, timeoutMs, scroll, viewport, lazyCards)
     }
 
@@ -284,14 +286,38 @@ private fun hostOf(url: String): String = runCatching { java.net.URI(url).host }
 
 fun cookiesFor(url: String): String? = runCatching { CookieManager.getInstance().getCookie(url) }.getOrNull()?.takeIf { it.isNotBlank() }
 
+/**
+ * Remembers, per site, whether loading its page in the hidden browser has been adding anything to what the plain page held
+ * (see [com.dealhunter.app.engine.Pacing.renderWorthIt]). Only consulted when the plain page already gave some results.
+ */
+object RenderMemory {
+    private fun p() = Ctx.app.getSharedPreferences("render_memory", Context.MODE_PRIVATE)
+    fun worthIt(host: String): Boolean = com.dealhunter.app.engine.Pacing.renderWorthIt(p().getInt("n_$host", 0), p().getLong("t_$host", 0), System.currentTimeMillis())
+    fun record(host: String, added: Boolean) {
+        p().edit().putInt("n_$host", if (added) 0 else (p().getInt("n_$host", 0) + 1).coerceAtMost(100)).putLong("t_$host", System.currentTimeMillis()).apply()
+    }
+    fun clear() { p().edit().clear().apply() }
+}
+
 /** Reads a store search page. Plain HTTP first; a browser engine only if the page is JS-built (never to get around a bot check). */
 class WebProvider(
     private val searchUrl: String,
     private val selectors: Selectors?,
     private val useBrowser: Boolean = false,
     private val allowBrowserFallback: Boolean = true,
-) : Provider {
+) : Provider, Noted {
+    /** Set when the last search returned only part of what the page held. */
+    override var note: String? = null
+        private set
+
+    private fun noteIfPartial(url: String, doc: org.jsoup.nodes.Document, read: Int) {
+        val boxes = StoreParsers.productBoxes(hostOf(url), doc) ?: return
+        if (com.dealhunter.app.engine.StoreHealth.partial(boxes, read))
+            note = "partial results: only $read of $boxes products loaded (a free API key in Settings > Stores gives them all)"
+    }
+
     override suspend fun search(q: SearchQuery): List<RawListing> {
+        note = null
         val url = searchUrl.replace("{query}", enc(q.text))
         var blocked = false
         var unreadable = false
@@ -324,11 +350,15 @@ class WebProvider(
             }
         }
         // Empty / near-empty (<3 items) but not blocked => most likely a JavaScript-rendered page.
-        if (out.size < 3 && !blocked && (useBrowser || allowBrowserFallback)) {
+        // Skipped when the plain page did answer with something and the browser has repeatedly added nothing for this site.
+        if (out.size < 3 && !blocked && (useBrowser || allowBrowserFallback && (out.isEmpty() || RenderMemory.worthIt(hostOf(url))))) {
             val html = WebFetcher.render(url)
             if (html != null) Dev.snapshot(hostOf(url), q.text, "browser", html)
             if (html != null) {
-                val rendered = Extract.parse(Jsoup.parse(html.take(3_000_000), url), url, selectors)
+                val doc = Jsoup.parse(html.take(3_000_000), url)
+                val rendered = Extract.parse(doc, url, selectors)
+                if (!useBrowser && out.isNotEmpty()) RenderMemory.record(hostOf(url), rendered.size > out.size)
+                noteIfPartial(url, doc, rendered.size)
                 if (rendered.size >= out.size) out = rendered
                 if (out.isEmpty() && looksBlocked(html)) blocked = true
                 else if (out.isEmpty() && looksUnavailable(html)) unreadable = true

@@ -35,19 +35,29 @@ class DealChecker(
         val all = db.alerts().getAll().filter { it.enabled }
         // Heads-up for big yearly sales (Black Friday...) that are a few days away and match something being watched. No network.
         if (postNotifications && s.saleHeadsUp) SaleHeadsUp.pingCalendar(ctx, all, java.time.LocalDate.now(), now)
+        val today = java.time.LocalDate.now()
+        var slowed = 0
         val due = all.filter {
             when {
                 onlyAlert != null -> it.id == onlyAlert
                 force -> true
-                else -> now - it.lastCheckedAt >= s.intervalMin * 60_000L * 0.8
+                else -> {
+                    val age = now - it.lastCheckedAt
+                    // an alert that has been quiet for a while waits longer, except while a big sale that covers it is running
+                    val saleOn = s.adaptiveChecks && SaleCalendar.upcoming(today, 1).any { e -> SaleCalendar.relevant(e, it.query) }
+                    val wait = if (s.adaptiveChecks) Pacing.dueAfterMin(s.intervalMin, PaceStore.quiet(ctx, it.id), saleOn) else s.intervalMin
+                    (age >= wait * 60_000L * 0.8).also { isDue -> if (!isDue && age >= s.intervalMin * 60_000L * 0.8) slowed++ }
+                }
             }
         }
+        if (slowed > 0) WorkLog.add(ctx, skipped = slowed)
         if (due.isEmpty()) return@withContext RunSummary(0, 0, 0, emptyList())
 
         val sources = sourcesOverride?.invoke(s, sites) ?: buildSources(s, sites)
         val gate = Semaphore(3)
         var budget = s.maxNotifsPerRun
         var listingsTotal = 0; var notified = 0
+        val pagesRead = HashMap<String, Int>()          // product pages read per store in this whole run
         // what was announced in the last 3 days, by any alert: the same product at the same price or better is not news again
         val recent = ArrayList<AlertGate.Recent>(db.listings().notifiedSince(now - 3L * 86_400_000).map { AlertGate.Recent(it.title, it.lastNotifiedPrice ?: it.landed, it.lastNotifiedAt) })
         val errors = mutableListOf<String>()
@@ -80,7 +90,11 @@ class DealChecker(
             }
             val alertErrors = results.mapNotNull { (src, r) -> r.second?.let { "${src.name}: $it" } }
             errors += alertErrors
-            val anyOk = results.any { it.second.second == null }
+            // a half-loaded result ("partial results") still counts as an answer
+            val anyOk = results.any { it.second.second == null || it.second.first.isNotEmpty() }
+            // Stores that failed, were paused or only partly loaded must not have their deals cleared by this check. Best Buy also
+            // answers with an empty page when asked too often.
+            val unreliable = results.filter { (src, r) -> r.second != null || (src.id == "bestbuy" && r.first.isEmpty()) }.map { it.first.id }
 
             // validate -> identity/dismissals -> peers -> credibility -> score (all in the pure Pipeline)
             val since = now - 120L * 86_400_000
@@ -94,6 +108,12 @@ class DealChecker(
                 if (p == null) c else c.copy(raw = c.raw.copy(price = p, priceMax = null, badges = c.raw.badges + "price-corrected"))
             }
             cands.map { ItemKey.canonical(it.sourceId, it.raw) }.toSet().forEach { histCache[it] = db.prices().history(alert.id, it, since) }
+            // a new alert starts with what other alerts have already recorded about the same listings
+            histCache.filterValues { it.size < 3 }.keys.chunked(400).forEach { keys ->
+                db.prices().pointsForKeys(keys, since).groupBy { it.itemKey }.forEach { (k, pts) ->
+                    if (pts.size > (histCache[k]?.size ?: 0)) histCache[k] = pts.distinctBy { it.ts to it.price }.map { it.price }
+                }
+            }
             val dismissedKeys = db.dismissals().keys(alert.id).toSet(); val dismissedFps = db.dismissals().fingerprints(alert.id).toSet()
             val marketHist = db.prices().history(alert.id, marketKey, since)
             fun evaluateNow() = Pipeline.evaluate(
@@ -119,6 +139,7 @@ class DealChecker(
                 val notes = listOfNotNull(
                     verdicts[e.key]?.note?.let { "i:$it" },
                     reasons.takeIf { it.isNotEmpty() }?.let { "i:Worth a ping: " + it.joinToString("; ") },
+                    PriceInsight.shortHistory(histCache[e.key]?.size ?: 0)?.let { "i:$it" },
                 )
                 val (score, breakdown) = ReviewScore.apply(e.finalScore, e.encode(notes), rv?.trust, rv?.grade ?: "?", rv?.confidence ?: 0, s.reviewWeight)
                 val worthy = score >= alert.minScore && e.notifiable && prev?.dismissed != true &&
@@ -136,11 +157,23 @@ class DealChecker(
                     if (need.isEmpty()) break
                     var changed = false
                     for (e in need) {
+                        // the page agreed with this very price a few hours ago: no need to ask again
+                        if (PriceVerify.recentlyConfirmed(e.raw.price, truth[e.key], now)) {
+                            verdicts[e.key] = PriceVerify.judge(e.raw.price, e.raw.price)
+                            continue
+                        }
+                        // some stores show a bot check after a few page reads: leave the rest of their deals unconfirmed (and labelled so)
+                        if ((pagesRead[e.cand.sourceId] ?: 0) >= PriceVerify.pagesPerCheck(e.cand.sourceId)) {
+                            verdicts[e.key] = PriceVerify.judge(e.raw.price, null)
+                            continue
+                        }
+                        pagesRead[e.cand.sourceId] = (pagesRead[e.cand.sourceId] ?: 0) + 1
                         val page = runCatching { LiveProduct.fetch(e.raw.url, s.allowBrowserFallback, force = false, background = true).snap?.priceFor(e.raw.condition) }.getOrNull()
                         val o = PriceVerify.judge(e.raw.price, page)
                         verdicts[e.key] = o
                         PriceStats.record(ctx, e.cand.sourceId, o.kind)
                         android.util.Log.i("DealChecker", "verify ${e.cand.sourceId} ${e.key}: card %.2f page %s -> ${o.kind}".format(e.raw.price, page?.let { "%.2f".format(it) } ?: "-"))
+                        if (o.kind == PriceVerify.Kind.CONFIRMED) PriceTruth.put(ctx, e.key, PriceVerify.Truth(e.raw.price, e.raw.price, now))
                         if (o.kind == PriceVerify.Kind.CORRECTED) {
                             PriceTruth.put(ctx, e.key, PriceVerify.Truth(e.raw.price, o.price, now))
                             cands = cands.map { c -> if (ItemKey.canonical(c.sourceId, c.raw) == e.key) c.copy(raw = c.raw.copy(price = o.price, priceMax = null, badges = c.raw.badges + "price-corrected")) else c }
@@ -192,7 +225,9 @@ class DealChecker(
                 val id = db.listings().upsert(entity)
                 if (shouldNotify) notifyList += entity.copy(id = if (entity.id != 0L) entity.id else id)
             }
-            if (anyOk) db.listings().deactivateUnseen(alert.id, now)
+            // deals of a store that did not answer properly are kept for up to a day
+            if (anyOk) db.listings().deactivateUnseen(alert.id, now, unreliable, now - 86_400_000L)
+            if (anyOk && sourcesOverride == null) PaceStore.record(ctx, alert.id, Pacing.signature(evals.map { it.key to it.landed }), notifyList.isNotEmpty(), countsAsQuiet = !force)
 
             if (notifyList.isNotEmpty()) {
                 budget -= notifyList.size
@@ -236,7 +271,15 @@ class DealChecker(
             else try {
                 val r = primary.search(q)
                 Cooldown.clear(src.id)
-                if (r.isNotEmpty()) { if (useCache) SearchCache.put(cacheKey, r); return r to null }
+                val partial = (primary as? Noted)?.note
+                // a read that worked is evidence of the page still being readable (or not); a half-loaded one says nothing either way
+                if (useCache && partial == null && primary !is DemoProvider) HealthStore.record(ctx, src.id, q.text, r.size)
+                if (r.isNotEmpty()) {
+                    // a half-loaded result is used, but never cached: the next check should try for the whole of it
+                    if (useCache && partial == null) SearchCache.put(cacheKey, r)
+                    return r to partial
+                }
+                err = partial          // boxes on the page, none of them filled in: say so rather than "nothing found"
             } catch (e: BotBlockException) {
                 Cooldown.trip(src.id)
                 err = "bot check - paused until ${Cooldown.untilText(src.id)}" + (if (src.id == "ebay") " (free eBay API keys in Settings > Stores avoid this)" else "")

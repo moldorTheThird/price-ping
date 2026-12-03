@@ -21,7 +21,11 @@ object DealFeeds {
         Feed("slickdeals", "Slickdeals", "https://slickdeals.net/rss/frontpage"),
         Feed("dealnews", "DealNews", "https://www.dealnews.com/?rss=1", ttlMin = 30),
         Feed("bensbargains", "Ben's Bargains", "https://feeds.feedburner.com/bensbargains", ttlMin = 30),
+        // large (several hundred posts), so refreshed less often; its robots.txt allows the feed
+        Feed("techbargains", "TechBargains", "https://www.techbargains.com/rss.xml", ttlMin = 120),
     )
+    /** Only the newest posts of a very large feed are read. */
+    private const val MAX_ITEMS = 250
     /** DealNews publishes one feed per category; only the ones matching what the user searches for are read. */
     val byCategory = mapOf(
         "computers" to Feed("dealnews-computers", "DealNews Computers", "https://www.dealnews.com/c39/Computers/?rss=1", 30, "computers"),
@@ -71,7 +75,7 @@ object DealFeeds {
         elements(xml).mapNotNull { item(it, feed, now) }
 
     private fun elements(xml: String): List<org.jsoup.nodes.Element> =
-        try { Jsoup.parse(xml, "", Parser.xmlParser()).select("item") } catch (e: Exception) { emptyList() }
+        try { Jsoup.parse(xml, "", Parser.xmlParser()).select("item").take(MAX_ITEMS) } catch (e: Exception) { emptyList() }
 
     /**
      * A feed post with everything Discover ranks on: the photo, the "was" price the post mentions, how many thumbs-up the
@@ -93,6 +97,10 @@ object DealFeeds {
     private val codeRx = Regex("""(?:promo|coupon|discount|offer)?\s*code\s*[:\-]?\s*["“'*]{0,2}([A-Za-z0-9][A-Za-z0-9_-]{3,23})["”'*]{0,2}""", RegexOption.IGNORE_CASE)
     private val notCodes = setOf("at", "checkout", "applied", "below", "above", "for", "when", "to", "and", "the", "on", "in", "is", "will", "page", "box",
         "field", "required", "needed", "automatically", "auto", "applies", "discount", "savings", "below.", "listed", "shown", "provided", "this", "that", "with")
+    /** "enter WOOTPC20 during checkout", "use SAVE15 at checkout": the code is written in capitals, with no word "code". */
+    private val atCheckoutRx = Regex("""\b(?i:enter|use|apply|with)\s+["“'*]{0,2}([A-Z][A-Z0-9]{3,23})["”'*]{0,2}\s+(?i:at|during|in)\s+(?i:the\s+)?(?i:checkout|cart)\b""")
+    /** "codes SAVE10 and EXTRA5": both. */
+    private val secondCodeRx = Regex("""(?i:codes)\s*:?\s*["“'*]{0,2}([A-Z][A-Z0-9_-]{3,23})["”'*]{0,2}\s*(?:and|\+|&|,)\s*["“'*]{0,2}([A-Z][A-Z0-9_-]{3,23})""")
     private val clipRx = Regex("""clip (?:the )?(\$\s?\d+(?:\.\d{2})?|\d{1,2}%)(?: off)? coupon""", RegexOption.IGNORE_CASE)
     private val clipAny = Regex("""\bclip (?:the )?(?:on[- ]page |digital )?coupon\b""", RegexOption.IGNORE_CASE)
 
@@ -100,8 +108,8 @@ object DealFeeds {
      * Promo codes a post tells you to use: "promo code: BLACKFRIDAY", "Use code CJ9VG5RF", "coupon code \"EEQOHJ0Z\"". A code must look like
      * a code (4-24 letters/digits with at least one digit or written in capitals), not an ordinary word ("code at checkout").
      */
-    fun coupons(text: String): List<String> = codeRx.findAll(text).mapNotNull { m ->
-        val c = m.groupValues[1].trimEnd('.', ',', ')', '-')
+    fun coupons(text: String): List<String> = (codeRx.findAll(text) + atCheckoutRx.findAll(text) + secondCodeRx.findAll(text)).sortedBy { it.range.first }.flatMap { m -> m.groupValues.drop(1).asSequence() }.mapNotNull { g ->
+        val c = g.trimEnd('.', ',', ')', '-')
         val lower = c.lowercase()
         when {
             c.length < 4 || lower in notCodes -> null
@@ -154,13 +162,13 @@ object DealFeeds {
         elements(xml).mapNotNull { el ->
             val (r, at) = item(el, feed, now) ?: return@mapNotNull null
             if (at != null && at > now) return@mapNotNull null
-            val raw = el.selectFirst("title")?.text()?.trim().orEmpty()
+            val raw = titleOf(el)
             val body = htmlText(el)
             val text = raw + " " + body
             Post(
                 summary = summary(body), coupons = coupons(text), clipCoupon = clipCoupon(text),
                 listing = r, rawTitle = raw, wasPrice = wasPrice(text, r.price),
-                category = el.selectFirst("dealnews|category")?.text()?.trim()?.takeIf { it.isNotBlank() },
+                category = el.selectFirst(if (feed.id == "techbargains") "category" else "dealnews|category")?.text()?.trim()?.takeIf { it.isNotBlank() },
                 thumbs = Regex("""Thumb Score:\s*\+?(-?\d+)""").find(text)?.groupValues?.get(1)?.toIntOrNull(),
                 staffPick = el.selectFirst("dealnews|staffPick")?.text()?.trim().equals("true", true),
                 postedAt = el.selectFirst("pubDate")?.text()?.let { parseTime(it, rfc) },
@@ -177,6 +185,7 @@ object DealFeeds {
     /** The post's photo: the feed's media tag, else the first picture in its description. */
     fun imageOf(el: org.jsoup.nodes.Element): String? {
         el.selectFirst("media|content[url], media|thumbnail[url], enclosure[url]")?.attr("url")?.takeIf { it.startsWith("http") }?.let { return it }
+        el.selectFirst("imagelink")?.text()?.trim()?.takeIf { it.startsWith("http") }?.let { return it }
         val html = el.selectFirst("content|encoded")?.text().orEmpty() + " " + el.selectFirst("description")?.text().orEmpty()
         if ('<' !in html) return null
         return Jsoup.parse(html).select("img[src]").map { it.attr("src") }.firstOrNull { it.startsWith("http") && !it.contains("pixel", true) && !it.endsWith(".gif") }
@@ -223,27 +232,30 @@ object DealFeeds {
     }
 
     private fun item(el: org.jsoup.nodes.Element, feed: Feed, now: Long): Pair<RawListing, Long?>? {
-        val rawTitle = el.selectFirst("title")?.text()?.trim().orEmpty()
+        val rawTitle = titleOf(el)
         val link = el.selectFirst("link")?.text()?.trim().orEmpty()
         if (rawTitle.isEmpty() || link.isEmpty()) return null
         // expired posts are leads that no longer exist
         el.selectFirst("dealnews|expires, expires")?.text()?.let { e -> parseTime(e, iso)?.let { t -> if (t < now) return null } }
         if (Regex("""\bexpired\b""", RegexOption.IGNORE_CASE).containsMatchIn(rawTitle)) return null
 
-        val m = dollars.find(rawTitle) ?: return null
+        // TechBargains ends every title with the price ("... $225 eGift Card + $25 Card $225"); others lead with it
+        val endPriced = feed.id == "techbargains"
+        val m = (if (endPriced) dollars.findAll(rawTitle).lastOrNull() else dollars.find(rawTitle)) ?: return null
         val price = m.groupValues[1].replace(",", "").toDoubleOrNull()?.takeIf { it >= 1.0 } ?: return null
         val ambiguous = ambiguousPrice.containsMatchIn(rawTitle)
 
         // title text without the price and the shipping tail
         // DealNews writes "<product> for $42 ..." / "for From $10": the "for" goes with the price
         var t = rawTitle.replace(Regex("""\s+for\s+(?:from\s+)?(?=\$)""", RegexOption.IGNORE_CASE), " ")
-        t = t.replace(dollars, " ").replace(Regex("""\(\s*\)"""), " ")
+        if (endPriced) t = t.removeSuffix(m.value)
+        else t = t.replace(dollars, " ").replace(Regex("""\(\s*\)"""), " ")
         t = leadNoise.replace(t, "")
         t = t.replace(Regex("""^\s*[:|\-]\s*"""), "")
         t = tailNoise.replace(t.trim(), "")
         t = t.replace(Regex("""\s*\|\s*"""), " ").replace(Regex("""\s+"""), " ").trim().trimEnd('+', '-', ':', ',', '|', ' ')
         val desc = el.selectFirst("description")?.text().orEmpty()
-        val store = el.selectFirst("dealnews|retailer, retailer")?.text()?.trim()?.takeIf { it.isNotBlank() }
+        val store = el.selectFirst("dealnews|retailer, retailer, vendorname")?.text()?.trim()?.trimEnd('!')?.takeIf { it.isNotBlank() }
             ?: Regex("""^([A-Z][\w'&. -]{1,30}?) \[[\w.-]+\.\w+] has""").find(desc)?.groupValues?.get(1)
             ?: Regex("""\b(?:at|@) ([A-Z][\w'&.]*(?: [A-Z][\w'&.]*){0,2})(?: via [\w .]+)?\s*$""").find(t)?.groupValues?.get(1)
         t = t.replace(Regex("""\s+(?:at|@) ${Regex.escape(store ?: "§")}(?: via [\w .]+)?\s*$"""), "").trim()
@@ -259,14 +271,18 @@ object DealFeeds {
         val used = Regex("""\bused\b|\bopen[- ]box\b""").containsMatchIn(low)
         val free = Regex("""free (?:s&h|shipping)""").containsMatchIn(low)
         return Pair(RawListing(
-            itemId = link.substringBefore('?'), title = t, price = price,
+            // TechBargains links go straight to the store, sometimes through a redirect where the query is what tells deals apart
+            itemId = if (endPriced) link else link.substringBefore('?'), title = t, price = price,
             priceMax = if (ambiguous) price * 1.5 else null,
             shipping = if (free) 0.0 else null, freeShipping = if (free) true else null,
             condition = when { refurb -> "REFURB"; used -> "USED"; else -> "UNKNOWN" },
             url = link, imageUrl = imageOf(el), seller = store, badges = badges, blurb = rawTitle, marketplace = null,
-            productUrl = productUrl(el.selectFirst("content|encoded")?.text().orEmpty() + " " + desc),
+            productUrl = productUrl((if (endPriced) "$link " else "") + el.selectFirst("content|encoded")?.text().orEmpty() + " " + desc),
         ), startOf(rawTitle, now))
     }
+
+    /** Some feeds put HTML entities inside CDATA, where the XML reader leaves them alone ("8&quot; Frying Pan"). */
+    private fun titleOf(el: org.jsoup.nodes.Element): String = Parser.unescapeEntities(el.selectFirst("title")?.text().orEmpty(), false).trim()
 
     private fun parseTime(s: String, f: SimpleDateFormat): Long? = try { synchronized(f) { f.parse(s.trim())?.time } } catch (e: Exception) { null }
 }

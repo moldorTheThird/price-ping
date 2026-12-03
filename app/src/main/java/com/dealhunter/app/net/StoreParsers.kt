@@ -28,6 +28,17 @@ object StoreParsers {
         }
     }.getOrNull()
 
+    /**
+     * How many product boxes the page holds, filled in or not, for the stores that fill them as you scroll (Best Buy). Compared with
+     * the number of listings read, it tells a full result from a half-loaded one. null: not a store this is counted for.
+     */
+    fun productBoxes(host: String, doc: Document): Int? {
+        if (!host.endsWith("bestbuy.com")) return null
+        return doc.select("li.product-list-item-sv, li[data-product-id], div.product-list-item-sv[data-product-id]")
+            .mapNotNull { li -> li.attr("data-product-id").ifBlank { li.attr("data-testid").takeIf { it.all(Char::isDigit) }.orEmpty() }.takeIf { it.isNotBlank() } }
+            .distinct().size
+    }
+
     private val junkTitles = Regex(
         "^(shop on ebay|quick view|rating.*|same day|scheduled parcel.*|black friday deal|sponsored|more options.*|add to cart|free shipping|pickup|delivery|sold out|see details|new listing|opens in a new window.*|delivery method|shipping method|add .* to (?:wish ?list|cart)|\\$\\d+ maintenance|shop now.*|view details|compare)$",
         RegexOption.IGNORE_CASE,

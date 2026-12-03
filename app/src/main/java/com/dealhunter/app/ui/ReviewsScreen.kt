@@ -33,6 +33,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -61,14 +63,16 @@ fun GradeBadge(grade: String, trust: Int?, size: Dp = 56.dp, stroke: Dp = 5.dp) 
     val target = (trust ?: 0).toFloat()
     val sweep = remember { Animatable(if (Motion.on) 0f else target) }
     LaunchedEffect(target) { if (Motion.on) sweep.animateTo(target, tween(700, easing = FastOutSlowInEasing)) else sweep.snapTo(target) }
-    Box(Modifier.size(size), contentAlignment = Alignment.Center) {
+    val textSize = with(androidx.compose.ui.platform.LocalDensity.current) { (size * 0.42f).toSp() }
+    val spoken = if (trust == null) "No review grade" else "Review grade $grade, trust $trust out of 100"
+    Box(Modifier.size(size).clearAndSetSemantics { contentDescription = spoken }, contentAlignment = Alignment.Center) {
         Canvas(Modifier.fillMaxSize()) {
             val sw = stroke.toPx(); val inset = sw / 2
             val arc = Size(this.size.width - sw, this.size.height - sw)
             drawArc(track, 0f, 360f, false, Offset(inset, inset), arc, style = Stroke(sw))
             if (trust != null) drawArc(c, -90f, 360f * sweep.value / 100f, false, Offset(inset, inset), arc, style = Stroke(sw, cap = StrokeCap.Round))
         }
-        Text(grade, fontWeight = FontWeight.Black, fontSize = (size.value * 0.42f).sp, color = c)
+        Text(grade, fontWeight = FontWeight.Black, fontSize = textSize, maxLines = 1, color = c)
     }
 }
 
@@ -202,12 +206,12 @@ private fun HowItWorksCard() {
                     "Bot-like wording" to "generic praise with no detail about using the product, repetition, stars that contradict the words, and the smooth, polished style of today's AI-written reviews",
                     "Timing" to "bursts of reviews within a few days, and newest reviews much worse than the overall rating",
                     "Ratings shape" to "a wall of 5-star ratings with no middle, or love-it-or-hate-it splits",
-                    "Reviewers" to "unverified purchases (and whether unverified reviewers rate it much higher), the same name several times, reviews of a different product (merged listings)",
+                    "Reviewers" to "unverified purchases (and whether unverified reviewers rate it much higher), the same name several times, reviews of a different product (merged listings), and wording you have already seen on another product (only a fingerprint of each review is kept, on this phone)",
                 ).forEach { (t, d) ->
                     Text(t, style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
                     Text(d, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-                Text("A product starts at a plain B: finding nothing wrong is not proof. Warnings lower the score and real evidence (verified buyers, specific first-hand detail, honest complaints, steady dates) raises it, so an A has to be earned. The wording check was refitted (2.1.0, tuned in 2.1.5) on public data sets of genuine reviews and of fakes written by older and current AI models and by paid people: on those it flags about 8 in 10 reviews written by today's AI models while flagging about 5 in 100 genuine ones (a little more for long phone and hotel reviews). People can't reliably tell these apart either, so wording counts most when many reviews trip it, next to copies, timing and ratings. A grade is a guide, not proof.",
+                Text("A product starts at a plain B: finding nothing wrong is not proof. Warnings lower the score and real evidence (verified buyers, specific first-hand detail, honest complaints, steady dates) raises it, so an A has to be earned. The wording check was refitted (2.1.0, tuned in 2.1.5) on public data sets of genuine reviews and of fakes written by older and current AI models and by paid people: on those it flags about 8 in 10 reviews written by today's AI models while flagging about 5 in 100 genuine ones (phone reviews are held to a stricter line, because genuine ones were flagged more often). People can't reliably tell these apart either, so wording counts most when many reviews trip it, next to copies, timing and ratings. A grade is a guide, not proof.",
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 10.dp))
             }
         }
@@ -322,8 +326,11 @@ fun ReviewReportView(vm: AppViewModel, e: ReviewEntity, onClose: () -> Unit) {
                     }
                 }
                 if (rep.flagged.isNotEmpty()) {
+                    var all by rememberSaveable(e.id) { mutableStateOf(false) }
                     Text("Reviews that raised flags", style = MaterialTheme.typography.titleMedium)
-                    rep.flagged.forEach { f ->
+                    Text("Each shows why it was flagged, so you can judge for yourself. A flag is not proof.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    rep.flagged.take(if (all) rep.flagged.size else 5).forEach { f ->
                         OutlinedCard(Modifier.fillMaxWidth()) {
                             Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -339,6 +346,7 @@ fun ReviewReportView(vm: AppViewModel, e: ReviewEntity, onClose: () -> Unit) {
                             }
                         }
                     }
+                    if (!all && rep.flagged.size > 5) TextButton(onClick = { h.tap(); all = true }) { Text("Show all ${rep.flagged.size}") }
                 }
                 if (rep.aspects.isNotEmpty()) {
                     Text("What reviewers mention", style = MaterialTheme.typography.titleMedium)

@@ -127,6 +127,17 @@ object TextCues {
     /** Share of genuine reviews that still cross [THRESHOLD] (measured in the lab), so a few flags mean nothing. */
     val BASELINE get() = TextModel.BASELINE
 
+    /**
+     * Genuine phone reviews (long, spec-heavy, often written in a second language) cross the general line far more often than other
+     * genuine reviews: 8.7% against about 4% on the lab corpora. Their own line brings that to 4.3%; the price is that fewer machine
+     * written phone reviews are caught (66% -> 57% on the phone corpus).
+     */
+    const val PHONE_THRESHOLD = 0.71
+    private val phoneRx = Regex("""\b(?:iphone|smart ?phone|android phone|cell ?phone|mobile phone|galaxy (?:s|a|z|note)\s?\d+|pixel\s?\d+a?(?: pro)?|oneplus\s?\d+|moto ?[ge]\b|redmi|xiaomi \d+|unlocked phone)""", RegexOption.IGNORE_CASE)
+    private val phoneAccessoryRx = Regex("""\b(?:case|cover|charger|charging|cable|protector|mount|holder|stand|adapter|battery pack|power bank|earbuds|headphones|headset|speaker|strap|wallet|lens|tripod|gimbal|dock)\b""", RegexOption.IGNORE_CASE)
+    fun isPhone(productTitle: String?): Boolean = productTitle != null && phoneRx.containsMatchIn(productTitle) && !phoneAccessoryRx.containsMatchIn(productTitle)
+    fun thresholdFor(productTitle: String?): Double = if (isPhone(productTitle)) maxOf(THRESHOLD, PHONE_THRESHOLD) else THRESHOLD
+
     /** Plain-language reasons for one review, strongest first. */
     fun reasons(text: String, rating: Int?): List<String> {
         val f = features(text, rating)

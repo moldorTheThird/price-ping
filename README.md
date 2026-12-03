@@ -1,11 +1,11 @@
-# Price Ping (v2.5.5)
+# Price Ping (v2.6.0)
 
 Android deal-hunting app: watches stores for the products you choose, scores every listing 0-100
 (market price, price history, ease of purchase, recent drop) and sends a push when a deal beats your threshold.
 Built for low background power use (one WorkManager job, no wake-locks).
 
 ## Install the app
-Copy `PricePing-2.5.5.apk` to an Android 8.0+ phone and open it (allow "Install unknown apps" if asked).
+Copy `PricePing-2.6.0.apk` to an Android 8.0+ phone and open it (allow "Install unknown apps" if asked).
 If an older Price Ping signed with a different key is installed, uninstall it first.
 
 ## Build from source
@@ -23,7 +23,7 @@ Requirements: JDK 17, Android SDK (platform 34, build-tools 34.0.0).
    then `./gradlew assembleRelease`. Without `keystore.properties` the release build uses the debug key.
 
 ## Notes
-- Stores (17): eBay, Best Buy, Walmart, Amazon, Newegg, Target, B&H Photo, Micro Center, Costco, Sam's Club, Home Depot, Lowe's,
+- Stores (17, plus public deal feeds from Slickdeals, DealNews, Ben's Bargains and TechBargains): eBay, Best Buy, Walmart, Amazon, Newegg, Target, B&H Photo, Micro Center, Costco, Sam's Club, Home Depot, Lowe's,
   Office Depot, Staples, Adorama, GameStop and Dell are read through their public search pages; specialist stores are only asked about products they sell;
   official APIs for eBay, Best Buy and Walmart can be switched on per store (needs your own free keys).
   A free Google Programmable Search key (100 lookups/day) is an optional fallback.
@@ -35,10 +35,11 @@ Requirements: JDK 17, Android SDK (platform 34, build-tools 34.0.0).
 - Personalized Discover (off until you turn it on, Settings > Discover): also ranks by what you search, watch, buy, open, save
   and hide (`engine/Taste.kt`, pure). The profile is worked out on the phone and is never sent anywhere; the activity file is kept
   out of Android's backup, you can see and remove what was learned, and turning it off deletes it. See `docs/RELEASE-2.5.5.md`.
+- Alerts that stop changing are checked less often (switchable); Settings > Checking & battery shows a week of background work.
 - `engine/DataManager.kt` + `engine/StoragePolicy.kt` keep storage under a user-set limit.
-- Settings > Data & setup > Run self-test runs 77 checks (stores, captchas, bad data, dismissals, scam listings, store readers, feeds, verdicts, Discover, storage rules, review analysis, the storage cleaner, Discover search, merging alerts, purchases, Best Buy and Amazon live, DB upgrade).
+- Settings > Data & setup > Run self-test runs 84 checks (stores, captchas, bad data, dismissals, scam listings, store readers, feeds, verdicts, Discover, storage rules, review analysis, the storage cleaner, Discover search, merging alerts, purchases, Best Buy and Amazon live, DB upgrade).
 - `lab/` is a plain-JVM module that compiles the app's pure extraction + scoring code so it can be replayed against saved
-  store pages: `PP_SNAPSHOTS=<dir of saved .html> gradlew :lab:test`. The golden tests that need saved store pages (`lab/fixtures`, kept out of the repository) are skipped without them. `docs/PRICING-ANALYSIS-2.1.5.md` (Newegg seller offers, bot-check pauses, Best Buy diagnosis, review model retune), `docs/PRICING-ANALYSIS-2.1.0.md` (eBay cheapest-first reading, price verification, the alert gate, spec-aware search, request pacing, chart dots), `docs/PRICING-ANALYSIS-1.9.5.md` (Discover views and scrolling, deal descriptions and codes, swipe, typo fixes, Amazon rate limits, review grades, haptics), `docs/PRICING-ANALYSIS-1.9.0.md` (purchases, buy-or-wait, other stores, duplicate alerts, Best Buy, Amazon), `docs/PRICING-ANALYSIS-1.8.0.md` (Discover search: sort, filters, typed filters), `docs/PRICING-ANALYSIS-1.7.0.md` (review analysis and its measured accuracy; section 9: 1.7.1 cleaner, Watch price fix, Amazon sign-in), `docs/PRICING-ANALYSIS-1.6.0.md` (Discover, haptics/motion, storage watcher), `docs/PRICING-ANALYSIS-1.5.0.md` (deal page, history, limits), `docs/PRICING-ANALYSIS-1.2.0.md` (feeds, upcoming sales), `docs/PRICING-ANALYSIS-1.1.0.md` (deal feeds) and `docs/PRICING-ANALYSIS-1.0.0.md` explains the 1.0 work (and `-0.9.4.md` the earlier pricing work).
+  store pages: `PP_SNAPSHOTS=<dir of saved .html> gradlew :lab:test`. The golden tests that need saved store pages (`lab/fixtures`, kept out of the repository) are skipped without them. `docs/RELEASE-2.6.0.md` (the 2.6.0 work and its limits), `docs/PRICING-ANALYSIS-2.1.5.md` (Newegg seller offers, bot-check pauses, Best Buy diagnosis, review model retune), `docs/PRICING-ANALYSIS-2.1.0.md` (eBay cheapest-first reading, price verification, the alert gate, spec-aware search, request pacing, chart dots), `docs/PRICING-ANALYSIS-1.9.5.md` (Discover views and scrolling, deal descriptions and codes, swipe, typo fixes, Amazon rate limits, review grades, haptics), `docs/PRICING-ANALYSIS-1.9.0.md` (purchases, buy-or-wait, other stores, duplicate alerts, Best Buy, Amazon), `docs/PRICING-ANALYSIS-1.8.0.md` (Discover search: sort, filters, typed filters), `docs/PRICING-ANALYSIS-1.7.0.md` (review analysis and its measured accuracy; section 9: 1.7.1 cleaner, Watch price fix, Amazon sign-in), `docs/PRICING-ANALYSIS-1.6.0.md` (Discover, haptics/motion, storage watcher), `docs/PRICING-ANALYSIS-1.5.0.md` (deal page, history, limits), `docs/PRICING-ANALYSIS-1.2.0.md` (feeds, upcoming sales), `docs/PRICING-ANALYSIS-1.1.0.md` (deal feeds) and `docs/PRICING-ANALYSIS-1.0.0.md` explains the 1.0 work (and `-0.9.4.md` the earlier pricing work).
 
 ## License and contributing
 Price Ping is free to use, change and share for any **noncommercial** purpose under the

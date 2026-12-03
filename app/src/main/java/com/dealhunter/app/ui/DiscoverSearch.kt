@@ -238,10 +238,12 @@ private fun Results(
             }
         }
         val skipped = st.stores.filter { it.state == SearchEngine.ERROR }
+        val partial = st.stores.filter { it.state == SearchEngine.DONE && it.note?.startsWith("partial results") == true }
         if (!st.running && st.stores.isNotEmpty()) item {
             Text(
                 "Asked ${st.stores.size} stores that sell this kind of product" +
                     (st.stores.filter { it.state == SearchEngine.EMPTY }.takeIf { it.isNotEmpty() }?.let { e -> ". No results at " + e.joinToString { it.name } } ?: "") +
+                    (if (partial.isNotEmpty()) ". Only part of the results loaded from " + partial.joinToString { it.name } else "") +
                     (if (skipped.isNotEmpty()) ". Not available: " + skipped.joinToString("; ") { "${it.name} (${it.note?.substringBefore(" - ")?.take(60)})" } else "") + ".",
                 style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 4.dp),
             )

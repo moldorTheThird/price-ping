@@ -25,6 +25,9 @@ interface Provider {
     suspend fun search(q: SearchQuery): List<RawListing>
 }
 
+/** A provider that can say its last result is incomplete (shown to the user; the result is still used). */
+interface Noted { val note: String? }
+
 /** A searchable source with the metadata the scorer needs. */
 /** provider == null means "no direct access, rely on the Google lookup for [domain]". */
 data class Source(val id: String, val name: String, val reliability: Double, val provider: Provider?, val domain: String? = null,
@@ -44,8 +47,8 @@ object Http {
     }
     const val UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
 
-    suspend fun fetch(req: Request): HttpResp {
-        HostPacer.await(req.url.toString())          // store pages only: a burst of alerts and checks never looks like a flood
+    suspend fun fetch(req: Request, extraPaceMs: Long = 0): HttpResp {
+        HostPacer.await(req.url.toString(), extraPaceMs)          // store pages only: a burst of alerts and checks never looks like a flood
         return withContext(Dispatchers.IO) { client.newCall(req).execute().use { r -> HttpResp(r.code, r.body?.string().orEmpty()) } }
     }
 
@@ -342,7 +345,7 @@ class WalmartProvider(private val consumerId: String, private val keyVersion: St
 
 /** Shared, cheap cache: every alert in a run reads the same small feeds once. Conditional requests make unchanged feeds almost free. */
 object FeedCache {
-    private class Entry(var etag: String?, var body: String, var at: Long)
+    private class Entry(var etag: String?, var body: String, var at: Long, val modified: String? = null)
     private val entries = HashMap<String, Entry>()
     private val blockedUntil = HashMap<String, Long>()
     /** Sale announcements ("starts 12/3") seen in the feeds during this run, by link. */
@@ -356,6 +359,11 @@ object FeedCache {
     }
     fun upcomingSnapshot(): List<DealFeeds.UpcomingPost> = synchronized(upcoming) { upcoming.values.toList() }
 
+    /** The site's name resolves only to this device or to nowhere. */
+    fun refusedByBlocker(url: String): Boolean = runCatching {
+        java.net.InetAddress.getAllByName(java.net.URI(url).host).all { it.isLoopbackAddress || it.isAnyLocalAddress }
+    }.getOrDefault(false)
+
     suspend fun get(feed: DealFeeds.Feed): String? {
         val url = feed.url
         val e = synchronized(entries) { entries[url] }
@@ -363,15 +371,21 @@ object FeedCache {
         if (e != null && now - e.at < feed.ttlMin * 60_000L) return e.body
         // A site that said "slow down" (HTTP 429/503) is left alone for 30 minutes; the last copy is used meanwhile.
         if ((synchronized(blockedUntil) { blockedUntil[url] } ?: 0L) > now) return e?.body
+        // An ad blocker (hosts file or DNS) answers with the phone's own address. That is the user's choice: skip the feed quietly.
+        if (withContext(Dispatchers.IO) { refusedByBlocker(url) }) {
+            synchronized(blockedUntil) { blockedUntil[url] = now + 6 * 3_600_000L }
+            return null
+        }
         val b = Request.Builder().url(url).header("User-Agent", Http.UA).header("Accept", "application/rss+xml, application/xml;q=0.9, */*;q=0.5")
         e?.etag?.let { b.header("If-None-Match", it) }
+        e?.modified?.let { b.header("If-Modified-Since", it) }
         return withContext(Dispatchers.IO) {
             Http.client.newCall(b.build()).execute().use { r ->
                 when {
                     r.code == 304 && e != null -> { e.at = System.currentTimeMillis(); e.body }
                     r.isSuccessful -> {
                         val body = r.body?.string().orEmpty()
-                        if (body.contains("<item", true)) synchronized(entries) { entries[url] = Entry(r.header("ETag"), body, System.currentTimeMillis()) }
+                        if (body.contains("<item", true)) synchronized(entries) { entries[url] = Entry(r.header("ETag"), body, System.currentTimeMillis(), r.header("Last-Modified")) }
                         body
                     }
                     else -> {
@@ -384,7 +398,7 @@ object FeedCache {
     }
 }
 
-/** Reads community deal posts (Slickdeals, DealNews, Ben's Bargains). These reach stores we cannot read directly (Target, Costco, Best Buy...). */
+/** Reads community deal posts (Slickdeals, DealNews, Ben's Bargains, TechBargains). These reach stores we cannot read directly (Target, Costco, Best Buy...). */
 class DealFeedProvider : Provider {
     override suspend fun search(q: SearchQuery): List<RawListing> {
         val out = ArrayList<RawListing>()

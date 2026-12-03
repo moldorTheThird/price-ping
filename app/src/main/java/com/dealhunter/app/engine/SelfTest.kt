@@ -1078,6 +1078,117 @@ object SelfTest {
                     "setting=${if (off) "off" else "on"} events=$before -> ${after.size}")
             } catch (e: Throwable) { rec("77 nothing recorded while personalization is off", false, "CRASH ${e.javaClass.simpleName}: ${e.message}") }
         }
+        // 78. A store that fails keeps its deals for a while; a deal that really disappeared from a store that answered is retired
+        run {
+            var bFails = false; var aGone = false
+            scenario("78 a failing store's deals are kept", alert(), listOf(
+                src("a", Fake { market("a") + if (aGone) emptyList() else listOf(L("gone", "Sony XM5 Wireless Headphones gone soon", 280.0)) }),
+                src("b", Fake { if (bFails) throw ProviderException("HTTP 500") else market("b") }),
+            )) { c, db, id ->
+                c.run(force = true)
+                fun on(ls: List<ListingEntity>, part: String) = ls.count { it.active && it.retailerId == part }
+                val first = db.listings().forAlert(id)
+                aGone = true; bFails = true
+                kotlinx.coroutines.delay(20)
+                c.run(force = true)
+                val second = db.listings().forAlert(id)
+                rec("78 a failing store's deals are kept", on(first, "t:b") > 0 && on(second, "t:b") == on(first, "t:b") && second.none { it.active && it.itemKey.endsWith("gone") },
+                    "b ${on(first, "t:b")} -> ${on(second, "t:b")}")
+            }
+        }
+        // 79. A new alert borrows what other alerts recorded about the same listing; a never-seen listing says its history is short
+        scenario("79 history is shared and short history is labelled", alert(), listOf(
+            src("a", Fake { market() + L("known", "Sony XM5 Wireless Headphones known", 250.0) }),
+        )) { c, db, id ->
+            c.run(force = true)
+            val key = db.listings().forAlert(id).first { it.itemKey.endsWith("known") }.itemKey
+            val now = System.currentTimeMillis()
+            (1..4).forEach { db.prices().insert(PricePoint(alertId = 9_999, itemKey = key, price = 300.0, ts = now - it * 86_400_000L)) }
+            val other = db.alerts().upsert(alert())
+            c.run(force = true, onlyAlert = other)
+            val seeded = db.listings().forAlert(other).first { it.itemKey == key }
+            val fresh = db.listings().forAlert(other).first { it.itemKey != key }
+            fun short(l: ListingEntity) = decodeBreakdown(l.breakdown).flags.any { it.startsWith("i:Short price history") }
+            rec("79 history is shared and short history is labelled", !short(seeded) && short(fresh), "seeded=${short(seeded)} other=${short(fresh)}")
+        }
+        // 80. A half-loaded result is used, said to be partial, and does not clear the fuller result before it
+        run {
+            var thin = false
+            val provider = object : Provider, Noted {
+                override val note: String? get() = if (thin) "partial results: only 1 of 18 products loaded" else null
+                override suspend fun search(q: SearchQuery): List<RawListing> = if (thin) market("p").take(1) else market("p")
+            }
+            scenario("80 partial results are labelled and do not replace full ones", alert(), listOf(src("a", provider))) { c, db, id ->
+                c.run(force = true)
+                val full = db.listings().forAlert(id).count { it.active }
+                thin = true
+                kotlinx.coroutines.delay(20)
+                c.run(force = true)
+                val after = db.listings().forAlert(id).count { it.active }
+                val said = db.alerts().get(id)?.lastError.orEmpty()
+                rec("80 partial results are labelled and do not replace full ones", full >= 5 && after == full && "partial results" in said, "active $full -> $after, '$said'")
+            }
+        }
+        // 84. A scheduled check (not "Check now") takes an alert that is due and leaves one that was just checked
+        scenario("84 scheduled checks take only due alerts", alert(), listOf(src("a", Fake { market() }))) { c, db, id ->
+            db.alerts().markChecked(id, System.currentTimeMillis(), null)
+            val soon = c.run(force = false).alertsChecked
+            db.alerts().markChecked(id, System.currentTimeMillis() - 2L * 86_400_000L, null)
+            val late = c.run(force = false).alertsChecked
+            rec("84 scheduled checks take only due alerts", soon == 0 && late == 1, "just checked=$soon, overdue=$late")
+        }
+        // 81, 82 use their own throwaway files and preferences, never the user's
+        val dir = java.io.File(app.cacheDir, "selftest_files").apply { deleteRecursively(); mkdirs() }
+        val sandbox = object : android.content.ContextWrapper(app) {
+            override fun getNoBackupFilesDir(): java.io.File = dir
+            override fun getSharedPreferences(name: String, mode: Int): android.content.SharedPreferences = baseContext.getSharedPreferences("selftest_$name", mode)
+        }
+        // 81. Review wording reused on another product is noticed; the same product again is not
+        run {
+            try {
+                val text = "I have used this every morning for three weeks now and the lid still closes tightly without leaking anywhere."
+                fun data(title: String) = ReviewData("https://x", "x", title, 4.4, 90, reviews = listOf(Review(text, 5, author = "a")) +
+                    (1..5).map { Review("Review number $it about the $title, with a few plain words on how it went for us over time.", 4, author = "p$it") })
+                ReviewMemory.clear(sandbox)
+                val now = System.currentTimeMillis()
+                ReviewMemory.analyze(sandbox, data("Acme Insulated Travel Mug"), now)
+                val again = ReviewMemory.analyze(sandbox, data("Acme Insulated Travel Mug 16oz"), now)
+                val other = ReviewMemory.analyze(sandbox, data("Zenith Cordless Garden Trimmer"), now)
+                ReviewMemory.clear(sandbox)
+                val cleared = ReviewMemory.analyze(sandbox, data("Orbit Wireless Desk Lamp"), now)
+                fun reused(r: ReviewReport) = r.signals.any { it.id == "reused" }
+                rec("81 reused review wording is noticed", !reused(again) && reused(other) && !reused(cleared), "same=${reused(again)} other=${reused(other)} cleared=${reused(cleared)}")
+            } catch (e: Throwable) { rec("81 reused review wording is noticed", false, "CRASH ${e.javaClass.simpleName}: ${e.message}") }
+        }
+        // 82. Quiet alerts, silent stores and the background-work tally are remembered on the phone
+        run {
+            try {
+                PaceStore.clear(sandbox); HealthStore.clear(sandbox); WorkLog.clear(sandbox)
+                repeat(Pacing.QUIET_SOME + 1) { PaceStore.record(sandbox, 1, 42, pinged = false, countsAsQuiet = true) }
+                val quiet = PaceStore.quiet(sandbox, 1)
+                PaceStore.record(sandbox, 1, 42, pinged = false, countsAsQuiet = false)
+                val manual = PaceStore.quiet(sandbox, 1)
+                PaceStore.record(sandbox, 1, 43, pinged = false, countsAsQuiet = true)
+                val changed = PaceStore.quiet(sandbox, 1)
+                HealthStore.record(sandbox, "s", "ssd", 20)
+                listOf("ssd", "tv", "ssd", "tv").forEach { HealthStore.record(sandbox, "s", it, 0) }
+                WorkLog.add(sandbox, checks = 2, seconds = 90); WorkLog.add(sandbox, renders = 3, skipped = 1)
+                val w = WorkLog.week(sandbox)
+                rec("82 pacing, store health and work tally", quiet == Pacing.QUIET_SOME && manual == quiet && changed == 0 && HealthStore.silent(sandbox, "s") &&
+                    w.checks == 2 && w.seconds == 90 && w.renders == 3 && w.skipped == 1, "quiet=$quiet manual=$manual changed=$changed week=$w")
+                PaceStore.clear(sandbox); HealthStore.clear(sandbox); WorkLog.clear(sandbox)
+            } catch (e: Throwable) { rec("82 pacing, store health and work tally", false, "CRASH ${e.javaClass.simpleName}: ${e.message}") }
+        }
+        dir.deleteRecursively()
+        // 83. Live: the TechBargains feed answers and its posts read into priced deals with a store
+        run {
+            val tb = DealFeeds.feeds.first { it.id == "techbargains" }
+            val blocker = FeedCache.refusedByBlocker(tb.url)
+            val posts = try { FeedCache.get(tb)?.let { DealFeeds.parsePosts(it, tb) } } catch (e: Exception) { null }
+            if (blocker) rec("83 live TechBargains feed", posts == null, "blocked by this phone's ad blocker: skipped quietly")
+            else rec("83 live TechBargains feed", posts != null && posts.size >= 30 && posts.count { it.listing.seller != null } >= posts.size / 2 && posts.all { it.listing.price >= 1.0 && it.listing.url.startsWith("http") },
+                "posts=${posts?.size} withStore=${posts?.count { it.listing.seller != null }}")
+        }
         // (the many-store search runs last, so its burst of requests never makes a store throttle the single-page tests above)
         // 59. Live Discover search: the stores that sell it answer, results are scored, sorted and filtered (the user's last search is put back)
         run {

@@ -6,7 +6,8 @@ plugins {
 }
 
 // Build output can be kept outside a synced source folder (avoids sync churn / file locks).
-// (Set dh.buildDir in gradle.properties to redirect output; by default Gradle uses the normal build/ folders.)
-providers.gradleProperty("dh.buildDir").orNull?.let { dir ->
+// (Set dh.buildDir in local.properties, or pass -Pdh.buildDir=..., to redirect output; by default Gradle uses the normal build/ folders.)
+val localProps = java.util.Properties().apply { rootProject.file("local.properties").takeIf { it.exists() }?.inputStream()?.use { load(it) } }
+(providers.gradleProperty("dh.buildDir").orNull ?: localProps.getProperty("dh.buildDir"))?.let { dir ->
     subprojects { layout.buildDirectory.set(file("$dir/${project.name}")) }
 }

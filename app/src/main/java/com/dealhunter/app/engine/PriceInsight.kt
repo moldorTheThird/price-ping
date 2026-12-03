@@ -29,6 +29,20 @@ object PriceInsight {
     )
 
     private const val DAY = 86_400_000L
+
+    /** Said on a deal with next to no recorded history, so its score is not read as more certain than it is. null once there is enough. */
+    fun shortHistory(readings: Int): String? = when {
+        readings >= 3 -> null
+        readings == 0 -> "Short price history (first time seen): the score leans on other listings"
+        else -> "Short price history ($readings earlier reading${if (readings == 1) "" else "s"}): the score leans on other listings"
+    }
+
+    /** How much to trust a verdict drawn from [points] readings over [days] days. */
+    fun confidence(points: Int, days: Int): String = when {
+        points < 3 || days < 2 -> "Low confidence: very little history"
+        points < 10 || days < 14 -> "Medium confidence: history is still building"
+        else -> "Good history behind this"
+    }
     private fun money(v: Double) = "$%,.2f".format(v)
     private fun pct(v: Double) = "%.0f%%".format(abs(v) * 100)
     private fun day(ts: Long) = SimpleDateFormat("MMM d", Locale.US).format(Date(ts))

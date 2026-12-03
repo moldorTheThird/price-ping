@@ -17,6 +17,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
@@ -42,6 +44,7 @@ fun StoresScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onSite: (
     var credFor by remember { mutableStateOf<RetailerDef?>(null) }
     var openStore by rememberSaveable { mutableStateOf<String?>(null) }
     val h = rememberHaptics()
+    val context = androidx.compose.ui.platform.LocalContext.current
     // stores waiting for a check come first, the simulated Demo Store last
     val ordered = remember(blocked) { Catalog.all.sortedBy { if (it.id in blocked) 0 else if (it.kind == Kind.DEMO) 2 else 1 } }
 
@@ -83,8 +86,13 @@ fun StoresScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onSite: (
                                 color = if (apiOn && !ready) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
-                        Switch(on, { c -> vm.updateSettings { it.copy(disabledRetailers = if (c) it.disabledRetailers - r.id else it.disabledRetailers + r.id) } })
+                        Switch(on, modifier = Modifier.semantics { contentDescription = "Check ${r.name}" }, onCheckedChange = { c -> vm.updateSettings { it.copy(disabledRetailers = if (c) it.disabledRetailers - r.id else it.disabledRetailers + r.id) } })
                     }
+                    // answering, but with nothing, search after search: say so instead of looking fine
+                    if (on && !paused && r.kind != Kind.DEMO && remember(r.id) { com.dealhunter.app.engine.HealthStore.silent(context, r.id) }) Text(
+                        "No listings from the last few searches, though it used to work: its page layout may have changed.",
+                        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(top = 6.dp),
+                    )
                     if (expanded) Text(r.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
                     if (expanded && r.kind == Kind.API) {
                         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {

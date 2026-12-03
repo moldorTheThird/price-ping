@@ -28,7 +28,7 @@ object Catalog {
         ),
         RetailerDef(
             "feeds", "Community deal feeds", Kind.WEB, 0.6,
-            "No setup: reads the public deal feeds of Slickdeals, DealNews (plus its category feeds for what you watch) and Ben's Bargains. These reach stores that block apps (Target, Costco, Best Buy...). " +
+            "No setup: reads the public deal feeds of Slickdeals, DealNews (plus its category feeds for what you watch), Ben's Bargains and TechBargains. These reach stores that block apps (Target, Costco, Best Buy...). " +
                 "Prices are posted by people or editors, so each is marked 'community-reported' and never used to judge other listings: confirm the price at the store.",
             brandColor = 0xFF16A34A,
         ),

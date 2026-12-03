@@ -16,6 +16,7 @@ Price Ping's own code and documentation are under the [PolyForm Noncommercial Li
 | jsoup | MIT |
 | org.json (desktop lab only) | Public domain |
 | JUnit 4 (tests only) | EPL-1.0 |
+| Robolectric (tests only) | MIT |
 
 The Gradle wrapper (`gradlew`, `gradle/wrapper/`) is Apache-2.0.
 

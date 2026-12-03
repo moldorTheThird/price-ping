@@ -31,9 +31,23 @@ object PriceVerify {
     /** The page price to use instead of [card] (same card price as when the difference was found, within 3 days), or null. */
     fun remembered(card: Double, truth: Truth?, now: Long): Double? {
         truth ?: return null
-        if (now - truth.at > 3L * 86_400_000L) return null
+        if (now - truth.at > 3L * 86_400_000L || agreed(truth)) return null
         return if (abs(card - truth.card) <= tolerance(truth.card)) truth.page else null
     }
+
+    private fun agreed(truth: Truth) = abs(truth.page - truth.card) < 0.001
+
+    /** How long a "the page agreed" answer is reused before the page is read again. */
+    const val CONFIRMED_FOR_MS = 6L * 3_600_000L
+
+    /** The page agreed with this very card price a short while ago: no need to ask the store again. */
+    fun recentlyConfirmed(card: Double, truth: Truth?, now: Long): Boolean =
+        truth != null && agreed(truth) && now - truth.at in 0..CONFIRMED_FOR_MS && abs(card - truth.card) < 0.005
+
+    /** Stores whose product pages show a bot check when several are read in a row: fewer reads per check, spaced further apart. */
+    private val touchy = setOf("ebay", "walmart")
+    fun pagesPerCheck(store: String): Int = if (store in touchy) 2 else 3
+    fun touchyHost(host: String): Boolean = touchy.any { host.removePrefix("www.") == "$it.com" }
 
     /** A store whose cards often disagree with its pages (2+ in 5 checks): its deals are only announced once confirmed. */
     fun needsProof(confirmed: Int, corrected: Int): Boolean {

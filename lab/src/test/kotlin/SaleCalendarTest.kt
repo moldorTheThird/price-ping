@@ -72,10 +72,10 @@ class SaleCalendarTest {
     }
 
     @Test fun categoryFeedsAreChosenByWhatYouSearch() {
-        assertEquals(3, DealFeeds.feedsFor(emptySet()).size)
+        assertEquals(DealFeeds.general.size, DealFeeds.feedsFor(emptySet()).size)
         assertTrue(DealFeeds.feedsFor(setOf("computers")).any { it.id == "dealnews-computers" })
         assertTrue(DealFeeds.feedsFor(setOf("tools")).any { it.id == "dealnews-home" })
-        assertTrue(DealFeeds.feedsFor(setOf("audio", "camera", "computers", "gaming", "office")).size <= 5)
+        assertTrue(DealFeeds.feedsFor(setOf("audio", "camera", "computers", "gaming", "office")).size <= DealFeeds.general.size + 2)
         assertEquals(DealFeeds.feedsFor(setOf("audio", "camera")).count { it.cat != null }, 1)   // both map to electronics, no duplicate
     }
 }

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,8 +42,9 @@ private enum class Sort(val label: String) { SCORE("Best deal"), PRICE("Lowest p
 fun DealsScreen(vm: AppViewModel) {
     val deals by vm.deals.collectAsState()
     val alerts by vm.alerts.collectAsState()
-    var filter by remember { mutableLongStateOf(-1L) }
-    var sort by remember { mutableStateOf(Sort.SCORE) }
+    var filter by rememberSaveable { mutableLongStateOf(-1L) }
+    var sort by rememberSaveable { mutableStateOf(Sort.SCORE) }
+    LaunchedEffect(alerts, filter) { if (filter != -1L && alerts.isNotEmpty() && (alerts.size < 2 || alerts.none { it.id == filter })) filter = -1L }
     val focusId by vm.focusId.collectAsState()
     LaunchedEffect(focusId) { if (focusId != null) filter = -1L }
     val shown = remember(deals, filter, sort) {
@@ -94,6 +96,7 @@ fun DealsScreen(vm: AppViewModel) {
 }
 
 /** One deal in the list: photo, price, store, trust and the score at a glance. Tap for the full page. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DealCard(d: ListingEntity, alertName: String?, highlight: Boolean, modifier: Modifier = Modifier, note: String? = null, onOpen: () -> Unit) {
     val bd = remember(d.breakdown) { decodeBreakdown(d.breakdown) }
@@ -108,13 +111,12 @@ fun DealCard(d: ListingEntity, alertName: String?, highlight: Boolean, modifier:
             Spacer(Modifier.width(12.dp))
             Column(Modifier.weight(1f)) {
                 Text(d.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Row(verticalAlignment = Alignment.Bottom) {
-                    Text(money(d.price), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(money(d.price), Modifier.alignByBaseline(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     d.listPrice?.takeIf { it > d.price }?.let {
-                        Spacer(Modifier.width(6.dp))
-                        Text(money(it), style = MaterialTheme.typography.bodySmall, textDecoration = TextDecoration.LineThrough, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text(money(it), Modifier.alignByBaseline(), style = MaterialTheme.typography.bodySmall, textDecoration = TextDecoration.LineThrough, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                     }
-                    if (d.shipping == 0.0) { Spacer(Modifier.width(6.dp)); Text("free ship", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+                    if (d.shipping == 0.0) Text("free ship", Modifier.alignByBaseline(), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
                 }
                 Text(
                     d.retailerName + (if (d.condition != "NEW" && d.condition != "UNKNOWN") " \u00b7 ${d.condition.lowercase()}" else "") + (alertName?.let { " \u00b7 $it" } ?: ""),
@@ -123,12 +125,13 @@ fun DealCard(d: ListingEntity, alertName: String?, highlight: Boolean, modifier:
                 note?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFF16A34A), fontWeight = FontWeight.Medium, maxLines = 1) }
                 // high trust is the normal case and says nothing: only doubts are spelled out
                 if (d.credibility < 80) Text("Trust ${trustLabel(d.credibility)} (${d.credibility})", style = MaterialTheme.typography.labelSmall, color = trustColor(d.credibility))
+                if (bd.flags.any { it.startsWith("i:Short price history") }) Text("Little price history yet", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 warning?.let { Text("! $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
             Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 ScoreRing(d.score, 46.dp, 5.dp)
-                Text(scoreLabel(d.score), style = MaterialTheme.typography.labelSmall, color = scoreColor(d.score), maxLines = 1)
+                if (roomForRingLabels()) Text(scoreLabel(d.score), style = MaterialTheme.typography.labelSmall, color = scoreColor(d.score), maxLines = 1)
             }
         }
     }
@@ -295,6 +298,7 @@ fun DealDetail(vm: AppViewModel, d0: ListingEntity, alertName: String?, onClose:
                                     Text(ins.verdict.label, style = MaterialTheme.typography.titleSmall, color = c)
                                 }
                                 Text(ins.headline, style = MaterialTheme.typography.bodyMedium)
+                                Text(PriceInsight.confidence(ins.points, ins.days), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                                 ins.findings.forEach { f ->
                                     Text(
                                         (when (f.bad) { true -> "! "; false -> "+ "; null -> "- " }) + f.text,
@@ -309,10 +313,13 @@ fun DealDetail(vm: AppViewModel, d0: ListingEntity, alertName: String?, onClose:
                     // price history chart
                     OutlinedCard(Modifier.fillMaxWidth()) {
                         Column(Modifier.padding(12.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Text("Price history", style = MaterialTheme.typography.titleSmall, modifier = Modifier.weight(1f))
-                                listOf(30 to "30d", 90 to "90d", 365 to "All").forEach { (days, l) ->
-                                    FilterChip(range == days, { range = days }, label = { Text(l) }, modifier = Modifier.padding(start = 4.dp))
+                            @OptIn(ExperimentalLayoutApi::class)
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("Price history", style = MaterialTheme.typography.titleSmall, modifier = Modifier.align(Alignment.CenterVertically))
+                                Row {
+                                    listOf(30 to "30d", 90 to "90d", 365 to "All").forEach { (days, l) ->
+                                        FilterChip(range == days, { range = days }, label = { Text(l) }, modifier = Modifier.padding(start = 4.dp))
+                                    }
                                 }
                             }
                             val hs = hist

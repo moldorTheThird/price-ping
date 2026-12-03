@@ -214,8 +214,11 @@ interface ListingDao {
     suspend fun findByFingerprint(alertId: Long, fp: String): ListingEntity?
     @Query("DELETE FROM listings WHERE alertId = :alertId AND itemKey = :key") suspend fun deleteKey(alertId: Long, key: String)
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(l: ListingEntity): Long
-    @Query("UPDATE listings SET active = 0 WHERE alertId = :alertId AND lastSeen < :before")
-    suspend fun deactivateUnseen(alertId: Long, before: Long)
+    /** Retire deals this check did not see. [keep]: stores that did not answer properly, whose deals stay until [staleBefore]. */
+    @Query("UPDATE listings SET active = 0 WHERE alertId = :alertId AND lastSeen < :before AND (retailerId NOT IN (:keep) OR lastSeen < :staleBefore)")
+    suspend fun deactivateUnseen(alertId: Long, before: Long, keep: List<String>, staleBefore: Long)
+    /** The alert now asks for something else: its old results are not results any more. */
+    @Query("UPDATE listings SET active = 0 WHERE alertId = :alertId AND dismissed = 0") suspend fun retireAll(alertId: Long)
     @Query("UPDATE listings SET dismissed = 1 WHERE id = :id") suspend fun dismiss(id: Long)
     @Query("UPDATE listings SET dismissed = 0") suspend fun undismissAll()
     @Query("UPDATE listings SET dismissed = 0 WHERE id = :id") suspend fun undismiss(id: Long)
@@ -262,6 +265,8 @@ interface PriceDao {
     /** The same product's readings under any alert (a search result has no alert of its own). */
     @Query("SELECT * FROM price_points WHERE itemKey = :key AND ts >= :since ORDER BY ts ASC")
     suspend fun pointsAnyAlert(key: String, since: Long): List<PricePoint>
+    @Query("SELECT * FROM price_points WHERE itemKey IN (:keys) AND ts >= :since ORDER BY ts ASC")
+    suspend fun pointsForKeys(keys: List<String>, since: Long): List<PricePoint>
     @Query("SELECT * FROM price_points WHERE alertId = :alertId AND itemKey = :key ORDER BY ts DESC LIMIT 1")
     suspend fun last(alertId: Long, key: String): PricePoint?
     @Query("DELETE FROM price_points WHERE ts < :before") suspend fun prune(before: Long)

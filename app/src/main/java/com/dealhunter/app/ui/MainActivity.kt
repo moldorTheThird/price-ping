@@ -222,10 +222,10 @@ fun AppRoot(vm: AppViewModel, s: com.dealhunter.app.data.AppSettings) {
             }
         }
     }
-    // lists scroll under the status bar: a near-solid strip keeps them from running into the clock
+    // lists scroll under the status bar: a solid strip keeps them from running into the clock
     // (the wrapper matters: the surface behind hands its own minimum size to direct children, which would stretch the strip)
     Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
-        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f)))
+        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(MaterialTheme.colorScheme.background))
     }
     // A tapped deal or Discover pick opens full-screen on top of everything (Back closes it); it rises in and sinks away.
     Overlay(pick, key = { it.id }) { d -> DiscoverDetail(vm, d, onClose = { vm.closeDiscover() }) }
