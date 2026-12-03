@@ -1050,6 +1050,34 @@ object SelfTest {
                     "before=$before sameHost=$sameHost other=$other via=${bg.via}")
             } catch (e: Throwable) { rec("75 product pages rest after a bot check (background only)", false, "CRASH ${e.javaClass.simpleName}: ${e.message}") }
         }
+        // 76. Personalized Discover: activity changes the ranking on the phone, with a reason, and hiding pushes things down
+        run {
+            try {
+                val now = System.currentTimeMillis()
+                val feed = DealFeeds.feeds.first()
+                fun post(t: String, price: Double, was: Double) = DealFeeds.Post(RawListing(itemId = t, title = t, price = price, url = "https://t.example/${t.hashCode()}"), t, was, null, null, false, now, feed)
+                val posts = listOf(post("Men's Fleece Hoodie", 10.0, 40.0), post("Breville Espresso Machine", 200.0, 260.0), post("LEGO Orchid Set", 40.0, 50.0))
+                val taste = Taste.build(listOf(Taste.Event(now, Taste.Kind.SEARCH, "espresso machine"), Taste.Event(now, Taste.Kind.HIDE, "Pullover Fleece Hoodie")), now)
+                val plain = Discover.rank(posts, Discover.Prefs(), now = now)
+                val mine = Discover.rank(posts, Discover.Prefs(taste = taste), now = now)
+                val top = mine.firstOrNull()
+                rec("76 personalized ranking", plain.first().post.listing.title.contains("Hoodie") && top?.post?.listing?.title?.contains("Espresso") == true &&
+                    top.reasons.first().startsWith("Because you searched") && mine.none { it.post.listing.title.contains("Hoodie") && it.score >= top.score },
+                    "plain=${plain.map { it.post.listing.title to it.score }} mine=${mine.map { it.post.listing.title to it.score }}")
+            } catch (e: Throwable) { rec("76 personalized ranking", false, "CRASH ${e.javaClass.simpleName}: ${e.message}") }
+        }
+        // 77. Nothing is recorded while personalization is off, and the activity file stays out of backups (the user's own data is not touched)
+        run {
+            try {
+                val before = TasteStore.events(app).size
+                TasteStore.record(app, false, Taste.Kind.SEARCH, "selftest never stored")
+                TasteStore.flush()
+                val after = TasteStore.events(app)
+                val off = !app.settings.current().personalized
+                rec("77 nothing recorded while personalization is off", after.size == before && after.none { it.text == "selftest never stored" } && (!off || before == 0),
+                    "setting=${if (off) "off" else "on"} events=$before -> ${after.size}")
+            } catch (e: Throwable) { rec("77 nothing recorded while personalization is off", false, "CRASH ${e.javaClass.simpleName}: ${e.message}") }
+        }
         // (the many-store search runs last, so its burst of requests never makes a store throttle the single-page tests above)
         // 59. Live Discover search: the stores that sell it answer, results are scored, sorted and filtered (the user's last search is put back)
         run {

@@ -42,6 +42,10 @@ data class AppSettings(
     val discoverNotify: Boolean = true,
     val discoverNotifyMin: Int = 85,
     val discoverPerDay: Int = 3,
+    /** Personalized Discover: learn from searches, alerts, purchases and picks, on this phone only. Off until the user turns it on. */
+    val personalized: Boolean = false,
+    /** The "make Discover yours" card was answered (turned on or closed). */
+    val personalizeOffered: Boolean = false,
     // interface
     val haptics: Boolean = true,
     val animations: Boolean = true,
@@ -84,7 +88,7 @@ data class AppSettings(
     /** The settings with every Discover preference back at its default ("Delete my preferences"). */
     fun withoutDiscoverPrefs() = copy(
         discoverSetupDone = false, discoverInterests = emptySet(), discoverKeywords = "", discoverAvoid = "", discoverMaxPrice = 0,
-        discoverStyles = emptySet(), discoverRefurb = true, discoverPopular = true,
+        discoverStyles = emptySet(), discoverRefurb = true, discoverPopular = true, personalized = false, personalizeOffered = false,
     )
 }
 
@@ -118,6 +122,8 @@ class SettingsRepo(private val ctx: Context) {
         val dNotify = booleanPreferencesKey("dNotify")
         val dNotifyMin = intPreferencesKey("dNotifyMin")
         val dPerDay = intPreferencesKey("dPerDay")
+        val personal = booleanPreferencesKey("personal")
+        val personalAsked = booleanPreferencesKey("personalAsked")
         val haptics = booleanPreferencesKey("haptics")
         val animations = booleanPreferencesKey("animations")
         val storageMb = intPreferencesKey("storageMb")
@@ -165,6 +171,8 @@ class SettingsRepo(private val ctx: Context) {
             discoverNotify = p[K.dNotify] ?: d.discoverNotify,
             discoverNotifyMin = p[K.dNotifyMin] ?: d.discoverNotifyMin,
             discoverPerDay = p[K.dPerDay] ?: d.discoverPerDay,
+            personalized = p[K.personal] ?: d.personalized,
+            personalizeOffered = p[K.personalAsked] ?: d.personalizeOffered,
             haptics = p[K.haptics] ?: d.haptics,
             animations = p[K.animations] ?: d.animations,
             storageLimitMb = (p[K.storageMb] ?: d.storageLimitMb).let { if (it in 1..99) 0 else it },   // the old 25/50 MB choices become Auto
@@ -218,6 +226,8 @@ class SettingsRepo(private val ctx: Context) {
             p[K.dNotify] = n.discoverNotify
             p[K.dNotifyMin] = n.discoverNotifyMin
             p[K.dPerDay] = n.discoverPerDay
+            p[K.personal] = n.personalized
+            p[K.personalAsked] = n.personalizeOffered
             p[K.haptics] = n.haptics
             p[K.animations] = n.animations
             p[K.storageMb] = n.storageLimitMb

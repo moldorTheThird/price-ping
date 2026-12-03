@@ -1,11 +1,11 @@
-# Price Ping (v2.1.6)
+# Price Ping (v2.5.5)
 
 Android deal-hunting app: watches stores for the products you choose, scores every listing 0-100
 (market price, price history, ease of purchase, recent drop) and sends a push when a deal beats your threshold.
 Built for low background power use (one WorkManager job, no wake-locks).
 
 ## Install the app
-Copy `PricePing-2.1.6.apk` to an Android 8.0+ phone and open it (allow "Install unknown apps" if asked).
+Copy `PricePing-2.5.5.apk` to an Android 8.0+ phone and open it (allow "Install unknown apps" if asked).
 If an older Price Ping signed with a different key is installed, uninstall it first.
 
 ## Build from source
@@ -28,10 +28,15 @@ Requirements: JDK 17, Android SDK (platform 34, build-tools 34.0.0).
   official APIs for eBay, Best Buy and Walmart can be switched on per store (needs your own free keys).
   A free Google Programmable Search key (100 lookups/day) is an optional fallback.
 - When a store shows a captcha the app pauses it with back-off; it never tries to bypass bot protection.
-  Use "Verify in browser" on the Stores tab to complete a check yourself.
+  Use "Verify in browser" under Settings > Stores to complete a check yourself.
 - Every listing also gets a Trust score (scam / wrong-item checks); final score = deal score x trust. Dismissed deals stay dismissed.
-- The app opens on Discover: public deal-feed posts ranked for the user's interests (`engine/Discover.kt`, pure). `engine/DataManager.kt` + `engine/StoragePolicy.kt` keep storage under a user-set limit.
-- Settings > Run self-test runs 75 checks (stores, captchas, bad data, dismissals, scam listings, store readers, feeds, verdicts, Discover, storage rules, review analysis, the storage cleaner, Discover search, merging alerts, purchases, Best Buy and Amazon live, DB upgrade).
+- Four tabs: Discover, Alerts, Deals and Reviews. Settings (with Stores inside) is behind the gear at the top of each.
+- The app opens on Discover: public deal-feed posts ranked for the user's interests (`engine/Discover.kt`, pure).
+- Personalized Discover (off until you turn it on, Settings > Discover): also ranks by what you search, watch, buy, open, save
+  and hide (`engine/Taste.kt`, pure). The profile is worked out on the phone and is never sent anywhere; the activity file is kept
+  out of Android's backup, you can see and remove what was learned, and turning it off deletes it. See `docs/RELEASE-2.5.5.md`.
+- `engine/DataManager.kt` + `engine/StoragePolicy.kt` keep storage under a user-set limit.
+- Settings > Data & setup > Run self-test runs 77 checks (stores, captchas, bad data, dismissals, scam listings, store readers, feeds, verdicts, Discover, storage rules, review analysis, the storage cleaner, Discover search, merging alerts, purchases, Best Buy and Amazon live, DB upgrade).
 - `lab/` is a plain-JVM module that compiles the app's pure extraction + scoring code so it can be replayed against saved
   store pages: `PP_SNAPSHOTS=<dir of saved .html> gradlew :lab:test`. The golden tests that need saved store pages (`lab/fixtures`, kept out of the repository) are skipped without them. `docs/PRICING-ANALYSIS-2.1.5.md` (Newegg seller offers, bot-check pauses, Best Buy diagnosis, review model retune), `docs/PRICING-ANALYSIS-2.1.0.md` (eBay cheapest-first reading, price verification, the alert gate, spec-aware search, request pacing, chart dots), `docs/PRICING-ANALYSIS-1.9.5.md` (Discover views and scrolling, deal descriptions and codes, swipe, typo fixes, Amazon rate limits, review grades, haptics), `docs/PRICING-ANALYSIS-1.9.0.md` (purchases, buy-or-wait, other stores, duplicate alerts, Best Buy, Amazon), `docs/PRICING-ANALYSIS-1.8.0.md` (Discover search: sort, filters, typed filters), `docs/PRICING-ANALYSIS-1.7.0.md` (review analysis and its measured accuracy; section 9: 1.7.1 cleaner, Watch price fix, Amazon sign-in), `docs/PRICING-ANALYSIS-1.6.0.md` (Discover, haptics/motion, storage watcher), `docs/PRICING-ANALYSIS-1.5.0.md` (deal page, history, limits), `docs/PRICING-ANALYSIS-1.2.0.md` (feeds, upcoming sales), `docs/PRICING-ANALYSIS-1.1.0.md` (deal feeds) and `docs/PRICING-ANALYSIS-1.0.0.md` explains the 1.0 work (and `-0.9.4.md` the earlier pricing work).
 

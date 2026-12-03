@@ -1,5 +1,7 @@
 package com.dealhunter.app.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
@@ -31,20 +33,6 @@ import java.time.LocalDate
 import java.time.ZoneId
 
 @Composable
-fun ScreenHeader(title: String, subtitle: String? = null, actions: @Composable RowScope.() -> Unit = {}) {
-    Row(
-        Modifier.fillMaxWidth().statusBarsPadding().padding(start = 4.dp, end = 0.dp, top = 16.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(title, style = MaterialTheme.typography.headlineMedium)
-            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-        }
-        actions()
-    }
-}
-
-@Composable
 fun AlertsScreen(vm: AppViewModel, s: AppSettings, onEdit: (Long) -> Unit) {
     val alerts by vm.alerts.collectAsState()
     val deals by vm.deals.collectAsState()
@@ -53,6 +41,7 @@ fun AlertsScreen(vm: AppViewModel, s: AppSettings, onEdit: (Long) -> Unit) {
     val bought by vm.purchases.collectAsState()
     var confirmDelete by remember { mutableStateOf<AlertEntity?>(null) }
     val enabled = alerts.count { it.enabled }
+    val shell = LocalShell.current
 
     Box(Modifier.fillMaxSize()) {
         LazyColumn(
@@ -60,14 +49,15 @@ fun AlertsScreen(vm: AppViewModel, s: AppSettings, onEdit: (Long) -> Unit) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
-                ScreenHeader("Price Ping", if (alerts.isEmpty()) "Set up your first alert" else "$enabled of ${alerts.size} alerts active") {
-                    FilledTonalIconButton(onClick = { vm.runNow() }, enabled = !checking && enabled > 0) {
+                ScreenHeader("Alerts", if (alerts.isEmpty()) "Set up your first alert" else checkingLine(s, alerts)) {
+                    IconButton(onClick = { vm.runNow() }, enabled = !checking && enabled > 0) {
                         if (checking) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         else Icon(Icons.Rounded.Refresh, "Check now")
                     }
+                    SettingsGear()
                 }
             }
-            item { StatusCard(s, alerts) }
+            if (shell.storesNeedingCheck > 0) item { StoreCheckCard(shell) }
             if (dups.isNotEmpty()) item { Column(verticalArrangement = Arrangement.spacedBy(12.dp)) { DuplicateAlertsCard(vm, dups, alerts) } }
             if (bought.isNotEmpty()) item { BoughtCard(vm, bought) }
             if (s.saleHeadsUp && alerts.isNotEmpty()) item { UpcomingCard(alerts) }
@@ -139,33 +129,42 @@ private fun UpcomingCard(alerts: List<AlertEntity>) {
     }
 }
 
-@Composable
-private fun StatusCard(s: AppSettings, alerts: List<AlertEntity>) {
+/** "1 of 1 on - every 1 hour - checked 5m ago": the checking status in one line under the title. */
+private fun checkingLine(s: AppSettings, alerts: List<AlertEntity>): String {
     val last = alerts.maxOfOrNull { it.lastCheckedAt } ?: 0L
+    return listOfNotNull(
+        "${alerts.count { it.enabled }} of ${alerts.size} on",
+        "every ${intervalLabel(s.intervalMin)}",
+        "checked ${ago(last)}",
+        if (s.wifiOnly) "Wi-Fi only" else null,
+        if (s.chargingOnly) "charging only" else null,
+        if (s.quietEnabled) "quiet hours" else null,
+    ).joinToString(" \u00b7 ")
+}
+
+@Composable
+private fun StoreCheckCard(shell: Shell) {
+    val h = rememberHaptics()
     Card(
-        Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+        Modifier.fillMaxWidth().clickable { h.tap(); shell.openStores() },
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer),
     ) {
         Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
-            Icon(Icons.Rounded.Bolt, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+            Icon(Icons.Rounded.Public, null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
             Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Text("Checking every ${intervalLabel(s.intervalMin)}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onPrimaryContainer)
-                val extras = listOfNotNull(
-                    if (s.wifiOnly) "Wi-Fi only" else null,
-                    if (s.chargingOnly) "charging only" else null,
-                    if (s.quietEnabled) "quiet hours on" else null,
-                ).joinToString(" - ")
-                Text(
-                    "Last check ${ago(last)}" + if (extras.isNotEmpty()) " - $extras" else "",
-                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onPrimaryContainer,
-                )
-            }
+            Text(
+                if (shell.storesNeedingCheck == 1) "A store is waiting for a quick human check" else "${shell.storesNeedingCheck} stores are waiting for a quick human check",
+                Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onTertiaryContainer,
+            )
+            Icon(Icons.Rounded.ChevronRight, null, tint = MaterialTheme.colorScheme.onTertiaryContainer)
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+/**
+ * One alert at a glance: name, what it filters, its best score and on/off. The notify-at slider is tucked behind its own
+ * button so a list of alerts stays short.
+ */
 @Composable
 private fun AlertCard(
     a: AlertEntity, best: Int?, onToggle: (Boolean) -> Unit, onThreshold: (Int) -> Unit,
@@ -173,19 +172,52 @@ private fun AlertCard(
 ) {
     var threshold by remember(a.id, a.minScore) { mutableFloatStateOf(a.minScore.toFloat()) }
     var menu by remember { mutableStateOf(false) }
+    var tune by remember(a.id) { mutableStateOf(false) }
+    val h = rememberHaptics()
     Card(
         Modifier.fillMaxWidth().clickable(onClick = onEdit),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.padding(start = 16.dp, end = 8.dp, top = 12.dp, bottom = 4.dp).animateContentSize(tween(Motion.ms(220)))) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(a.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("\"${a.query}\"", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val filters = listOfNotNull(
+                        a.query.takeIf { !it.equals(a.name, true) }?.let { "\"$it\"" },
+                        a.maxPrice?.let { "up to ${money(it)}" },
+                        if (a.condition != "ANY") a.condition.lowercase().replaceFirstChar { it.uppercase() } else null,
+                        if (a.retailerIds.isEmpty()) "All stores" else "${a.retailerIds.size} store(s)",
+                        sensitivityName(a.sensitivity),
+                        if (a.soundUri.isNullOrBlank()) null else if (a.soundUri == com.dealhunter.app.work.Notifier.SILENT) "Silent" else "Custom sound",
+                    ).joinToString(" \u00b7 ")
+                    Text(filters, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 }
-                if (best != null) { ScoreRing(best, 44.dp, 5.dp); Spacer(Modifier.width(8.dp)) }
+                Spacer(Modifier.width(8.dp))
+                if (best != null) { ScoreRing(best, 44.dp, 5.dp); Spacer(Modifier.width(12.dp)) }
                 Switch(checked = a.enabled, onCheckedChange = onToggle)
+                Spacer(Modifier.width(8.dp))
+            }
+            a.hint?.takeIf { '|' in it }?.let { hint ->
+                val msg = hint.substringBefore('|'); val fix = hint.substringAfter('|')
+                Row(Modifier.fillMaxWidth().padding(top = 8.dp, end = 8.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.tertiaryContainer).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Text(msg, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
+                    TextButton(onClick = { onFixQuery(fix) }) { Text("Use it") }
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    if (a.lastError != null) "Last check: ${a.lastError}" else if (best == null && a.lastCheckedAt > 0) "Checked ${ago(a.lastCheckedAt)} - nothing matched yet (try loosening filters)" else "Checked ${ago(a.lastCheckedAt)}",
+                    Modifier.weight(1f),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (a.lastError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2, overflow = TextOverflow.Ellipsis,
+                )
+                TextButton(onClick = { h.tap(); tune = !tune }) {
+                    Text("Notify at ${threshold.toInt()}+", color = scoreColor(threshold.toInt()))
+                    Icon(if (tune) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore, null, Modifier.size(18.dp), tint = scoreColor(threshold.toInt()))
+                }
                 Box {
                     IconButton(onClick = { menu = true }) { Icon(Icons.Rounded.MoreVert, "More") }
                     DropdownMenu(menu, { menu = false }) {
@@ -195,37 +227,10 @@ private fun AlertCard(
                     }
                 }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.padding(top = 8.dp)) {
-                a.maxPrice?.let { SuggestionChip(onClick = onEdit, label = { Text("<= ${money(it)}") }) }
-                if (a.condition != "ANY") SuggestionChip(onClick = onEdit, label = { Text(a.condition.lowercase().replaceFirstChar { it.uppercase() }) })
-                SuggestionChip(onClick = onEdit, label = { Text(sensitivityName(a.sensitivity)) })
-                if (!a.soundUri.isNullOrBlank()) SuggestionChip(onClick = onEdit, label = { Text(if (a.soundUri == com.dealhunter.app.work.Notifier.SILENT) "Silent" else "Custom sound") })
-                SuggestionChip(onClick = onEdit, label = { Text(if (a.retailerIds.isEmpty()) "All stores" else "${a.retailerIds.size} store(s)") })
-            }
-            Spacer(Modifier.height(8.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("Notify me at score", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                Spacer(Modifier.weight(1f))
-                Text("${threshold.toInt()}+", style = MaterialTheme.typography.titleSmall, color = scoreColor(threshold.toInt()))
-            }
-            Slider(
+            if (tune) Slider(
                 value = threshold, onValueChange = { threshold = it },
                 onValueChangeFinished = { onThreshold(threshold.toInt()) },
-                valueRange = 30f..100f,
-            )
-            a.hint?.takeIf { '|' in it }?.let { hint ->
-                val msg = hint.substringBefore('|'); val fix = hint.substringAfter('|')
-                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.tertiaryContainer).padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically) {
-                    Text(msg, Modifier.weight(1f), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onTertiaryContainer)
-                    TextButton(onClick = { onFixQuery(fix) }) { Text("Use it") }
-                }
-            }
-            Text(
-                if (a.lastError != null) "Last check: ${a.lastError}" else if (best == null && a.lastCheckedAt > 0) "Checked ${ago(a.lastCheckedAt)} - no matching listings yet (try loosening filters)" else "Checked ${ago(a.lastCheckedAt)}",
-                style = MaterialTheme.typography.bodySmall,
-                color = if (a.lastError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 2, overflow = TextOverflow.Ellipsis,
+                valueRange = 30f..100f, modifier = Modifier.padding(end = 8.dp),
             )
         }
     }

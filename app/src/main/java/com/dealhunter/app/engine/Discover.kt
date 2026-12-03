@@ -58,6 +58,8 @@ object Discover {
         val showPopular: Boolean = true,
         /** What the user did with past picks, per interest id (or "custom"): opened/saved count up, hidden counts down. */
         val affinity: Map<String, Int> = emptyMap(),
+        /** Personalized Discover (opt-in): what the user's activity says they like; null when the setting is off. */
+        val taste: Taste.Profile? = null,
     ) {
         val isEmpty get() = interests.isEmpty() && keywords.isEmpty()
     }
@@ -92,6 +94,9 @@ object Discover {
         val avoid = prefs.avoid
         val chosen = interests.filter { it.id in prefs.interests }
         val out = LinkedHashMap<String, Pick>()
+        val taste = prefs.taste?.takeIf { !it.isEmpty }
+        val rare = taste?.let { Taste.rarity(posts.map { p -> p.listing.title }) }
+        val topicOf = HashMap<String, String>()          // pick key -> the topic it matched, to keep the list varied
         for (post in posts) {
             val l = post.listing
             val key = keyOf(post)
@@ -138,13 +143,25 @@ object Discover {
             // 3) how fresh
             val fresh = if (ageH <= 6) 1.0 else (1.0 - (ageH - 6) / (MAX_AGE_DAYS * 24 - 6) * 0.7).coerceIn(0.3, 1.0)
 
+            // what the user's own activity says (personalized Discover)
+            val m = if (taste != null) Taste.match(taste, l.title, l.seller, interest, rare!!) else null
+            if (m != null && m.isMatch) {
+                rel = maxOf(rel, 0.6 + 0.4 * m.score)
+                if (interest == null) interest = m.category ?: "you"
+                m.reason?.let { reasons.add(0, it) }
+            }
+            // "known" = there is something to go on: chosen interests / keywords, or learned activity
+            val known = !prefs.isEmpty || taste != null
             if (rel == 0.0) {
                 // outside the user's interests: only a genuinely strong deal makes it, as "Trending"
+                // (with learned activity only, nothing is dropped: the rest of the feed just ranks below the matches)
                 if (!prefs.isEmpty && (!prefs.showPopular || quality < 0.55)) continue
-                rel = if (prefs.isEmpty) 0.5 else 0.2
-                if (!prefs.isEmpty) reasons.add(0, "Trending deal")
+                rel = if (taste != null) 0.1 else if (known) 0.2 else 0.5
+                if (known && quality >= 0.55) reasons.add(0, "Trending deal")
             }
-            var s = 0.45 * rel + 0.40 * quality + 0.15 * fresh
+            // with learned activity, being relevant counts for more than being a big discount
+            var s = if (taste != null) 0.52 * rel + 0.34 * quality + 0.14 * fresh else 0.45 * rel + 0.40 * quality + 0.15 * fresh
+            if (m != null) { s *= 1 - 0.55 * m.dislike; m.topic?.takeIf { m.isMatch }?.let { topicOf[key] = it.term.substringBefore(' ') } }
             // learned taste: each net open/save adds 4%, each net hide takes 4% (capped at +-20%)
             val aff = (prefs.affinity[interest ?: "trending"] ?: 0).coerceIn(-5, 5)
             s *= 1 + 0.04 * aff
@@ -165,10 +182,22 @@ object Discover {
             if (prev == null || pick.score > prev.score) out[key] = pick
         }
         val order = compareByDescending<Pick> { it.score }.thenByDescending { it.post.postedAt ?: 0L }
-        if (prefs.isEmpty) return out.values.sortedWith(order)
+        val all = if (taste != null) varied(out.values.sortedWith(order), topicOf) else out.values.toList()
+        if (prefs.isEmpty) return all.sortedWith(order)
         // trending deals season the list, they don't take it over: about a third as many as the user's own matches (4..12)
-        val (mine, trending) = out.values.partition { it.interest != null }
+        val (mine, trending) = all.partition { it.interest != null }
         return (mine + trending.sortedWith(order).take((mine.size / 3).coerceIn(4, 12))).sortedWith(order)
+    }
+
+    /** Five SSDs in a row is not a personal feed: each further pick on the same topic ranks a little lower. */
+    private fun varied(sorted: List<Pick>, topicOf: Map<String, String>): List<Pick> {
+        val used = HashMap<String, Int>()
+        return sorted.map { p ->
+            val t = topicOf[p.key] ?: return@map p
+            val n = used[t] ?: 0
+            used[t] = n + 1
+            if (n < 2) p else p.copy(score = (p.score - 4 * (n - 1).coerceAtMost(5)).coerceAtLeast(0))
+        }
     }
 
     /** A short search for "Watch price" made from a deal title: no bracketed notes, sizes/colours kept, at most 7 words. */
@@ -180,6 +209,8 @@ object Discover {
     }
 
     /** Feeds to read for these interests: the general ones plus each matching category feed (no duplicates). */
-    fun feedsFor(prefs: Prefs): List<DealFeeds.Feed> =
-        DealFeeds.general + interests.filter { it.id in prefs.interests }.mapNotNull { it.feedCat }.distinct().mapNotNull { DealFeeds.byCategory[it] }
+    fun feedsFor(prefs: Prefs): List<DealFeeds.Feed> {
+        val ids = prefs.interests + prefs.taste?.topCategories().orEmpty()     // learned categories bring their own feed too
+        return DealFeeds.general + interests.filter { it.id in ids }.mapNotNull { it.feedCat }.distinct().mapNotNull { DealFeeds.byCategory[it] }
+    }
 }

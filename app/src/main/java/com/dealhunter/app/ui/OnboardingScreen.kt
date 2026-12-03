@@ -77,9 +77,11 @@ fun OnboardingScreen(vm: AppViewModel, s: AppSettings) {
                         IntervalPicker(vm, s)
                     }
                     4 -> Page(Icons.Rounded.AutoAwesome, "What are you into?", "Pick interests, hobbies and the kind of deals you like. The Discover tab then shows the best deals in them and learns from what you open. Optional - you can change or delete this any time.") {
+                        SettingRow("Personalized Discover", "Also rank by what you search, watch, buy, save and hide. Stays on this phone.",
+                            trailing = { Switch(s.personalized, { on -> vm.updateSettings { it.copy(personalized = on, personalizeOffered = true) } }) })
                         InterestEditor(vm, s)
                     }
-                    else -> Page(Icons.Rounded.Check, "You're all set", "Discover opens first with deals picked for you. To track a specific product, create an alert on the Alerts tab. A simulated Demo Store is on so you can try everything immediately - turn it off in the Stores tab once you've seen how it works.")
+                    else -> Page(Icons.Rounded.Check, "You're all set", "Discover opens first with deals picked for you. To track a specific product, create an alert on the Alerts tab. A simulated Demo Store is on so you can try everything immediately - turn it off in Settings > Stores once you've seen how it works.")
                 }
             }
         }
@@ -90,7 +92,7 @@ fun OnboardingScreen(vm: AppViewModel, s: AppSettings) {
             Spacer(Modifier.width(8.dp))
             Button(onClick = {
                 if (step < last) { h.tap(); forward = true; step++ }
-                else { h.confirm(); vm.updateSettings(reschedule = true) { it.copy(onboarded = true, discoverSetupDone = it.discoverSetupDone || it.hasDiscoverPrefs) } }
+                else { h.confirm(); vm.updateSettings(reschedule = true) { it.copy(onboarded = true, discoverSetupDone = it.discoverSetupDone || it.hasDiscoverPrefs || it.personalized) } }
             }) { Text(if (step < last) "Next" else "Get started") }
         }
     }

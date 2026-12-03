@@ -92,7 +92,7 @@ data class DiscoverEntity(
     val productUrl: String? = null,
 ) {
     val couponList: List<String> get() = coupons.split(',').map { it.trim() }.filter { it.isNotEmpty() }
-    val discountPct: Int? get() = wasPrice?.takeIf { it > price }?.let { ((it - price) / it * 100).toInt() }
+    val discountPct: Int? get() = wasPrice?.takeIf { it > price }?.let { Math.round((it - price) / it * 100).toInt() }
 }
 
 /** What a Discover refresh may change on an existing pick: its content, never the user's saved / hidden choice. */
@@ -336,6 +336,7 @@ interface PurchaseDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE) suspend fun upsert(p: PurchaseEntity): Long
     @Query("DELETE FROM purchases WHERE id = :id") suspend fun delete(id: Long)
     @Query("SELECT COUNT(*) FROM purchases") suspend fun count(): Int
+    @Query("SELECT * FROM purchases") suspend fun all(): List<PurchaseEntity>
     @Query("UPDATE purchases SET alertId = :to WHERE alertId = :from") suspend fun moveAlert(from: Long, to: Long)
     /** Finished purchases (window closed or claimed) are kept a while for reference, then removed by the cleaner. */
     @Query("DELETE FROM purchases WHERE status != 'watching' AND boughtAt < :before") suspend fun deleteFinished(before: Long): Int

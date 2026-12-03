@@ -46,10 +46,14 @@ object DiscoverEngine {
     /** "Delete my preferences": forget what was learned and when Discover last ran. */
     fun forget(ctx: Context) { sp(ctx).edit().clear().apply() }
 
+    /** The user's preferences for ranking, with the learned profile when Personalized Discover is on. */
+    private suspend fun prefsFor(app: DealHunterApp, s: com.dealhunter.app.data.AppSettings) =
+        s.discoverPrefs(affinity(app)).let { if (s.personalized) it.copy(taste = TasteStore.profile(app)) else it }
+
     /** Background refresh: only when the user set an interval, has preferences, and the last refresh is old enough. */
     suspend fun maybeRefresh(app: DealHunterApp) {
         val s = app.settings.current()
-        if (!s.onboarded || s.discoverRefreshMin <= 0 || !s.hasDiscoverPrefs) return
+        if (!s.onboarded || s.discoverRefreshMin <= 0 || !(s.hasDiscoverPrefs || s.personalized)) return
         if (System.currentTimeMillis() - lastRefresh(app) < s.discoverRefreshMin * 60_000L * 0.8) return
         refresh(app, notify = true)
     }
@@ -80,7 +84,7 @@ object DiscoverEngine {
                 withContext(Dispatchers.IO) {
                     val s = app.settings.current()
                     val dao = app.db.discover()
-                    val prefs = s.discoverPrefs(affinity(app))
+                    val prefs = prefsFor(app, s)
                     var next = sp(app).getInt("more_next", 0)
                     var added = 0; var read = 0
                     while (next < DealFeeds.more.size && added < 6 && read < 2) {
@@ -117,7 +121,7 @@ object DiscoverEngine {
         val s = app.settings.current()
         val now = System.currentTimeMillis()
         val dao = app.db.discover()
-        val prefs = s.discoverPrefs(affinity(app))
+        val prefs = prefsFor(app, s)
         val posts = ArrayList<DealFeeds.Post>()
         val okFeeds = HashSet<String>()
         var lastErr: String? = null

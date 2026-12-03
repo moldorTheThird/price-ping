@@ -44,7 +44,7 @@ fun ScoreRing(score: Int, size: Dp = 56.dp, stroke: Dp = 6.dp) {
 @Composable
 fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     Text(
-        text.uppercase(Locale.US), modifier = modifier.padding(start = 4.dp, top = 20.dp, bottom = 8.dp),
+        text.uppercase(Locale.US), modifier = modifier.padding(start = 4.dp, top = 8.dp),
         style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, letterSpacing = 1.sp,
     )
 }

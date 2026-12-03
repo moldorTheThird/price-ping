@@ -49,7 +49,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The deal shown full-screen (from the list or a notification). */
     val detail = MutableStateFlow<ListingEntity?>(null)
-    fun openDetail(d: ListingEntity) { focusId.value = d.id; detail.value = d }
+    fun openDetail(d: ListingEntity) { detail.value = d; noteDeal(com.dealhunter.app.engine.Taste.Kind.DEAL_OPEN, d) }
     fun closeDetail() { detail.value = null }
 
     /** This listing's recorded prices and the market's typical price for the same alert, oldest first (last 400 days: last year's sale included). */
@@ -92,6 +92,37 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** A message with an Undo button (hide / dismiss). */
     val undoable = MutableSharedFlow<Pair<String, () -> Unit>>(extraBufferCapacity = 4)
 
+    // ---------------- Personalized Discover ----------------
+    private val personalizedNow get() = settings.value?.personalized == true
+    /** Remembers an action for Personalized Discover; does nothing while the setting is off. */
+    fun note(kind: com.dealhunter.app.engine.Taste.Kind, text: String, interest: String? = null, store: String? = null) =
+        com.dealhunter.app.engine.TasteStore.record(a, personalizedNow, kind, text, interest, store)
+    fun notePick(kind: com.dealhunter.app.engine.Taste.Kind, d: DiscoverEntity) = note(kind, d.title, d.interest, d.store)
+    fun noteDeal(kind: com.dealhunter.app.engine.Taste.Kind, d: ListingEntity) = note(kind, d.title, store = d.retailerName)
+
+    val tasteProfile = MutableStateFlow<com.dealhunter.app.engine.Taste.Profile?>(null)
+    fun loadTaste() = viewModelScope.launch {
+        tasteProfile.value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { com.dealhunter.app.engine.TasteStore.profile(a) }
+    }
+    /** On: re-rank straight away. Off: stop recording and delete what was recorded. */
+    fun setPersonalized(on: Boolean) = viewModelScope.launch {
+        a.settings.update { it.copy(personalized = on, personalizeOffered = true) }
+        if (!on) { com.dealhunter.app.engine.TasteStore.clear(a); tasteProfile.value = null }
+        Scheduler.sync(a)
+        message.tryEmit(if (on) "Personalized Discover is on - re-ranking your picks" else "Personalized Discover is off - recorded activity deleted")
+        refreshDiscoverNow()
+        if (on) loadTaste()
+    }
+    fun declinePersonalized() = updateSettings { it.copy(personalizeOffered = true) }
+    fun muteTopic(term: String) = viewModelScope.launch {
+        com.dealhunter.app.engine.TasteStore.mute(a, term); loadTaste().join(); refreshDiscoverNow()
+    }
+    fun clearActivity() = viewModelScope.launch {
+        com.dealhunter.app.engine.TasteStore.clear(a); loadTaste().join()
+        message.tryEmit("Recorded activity deleted")
+        refreshDiscoverNow()
+    }
+
     // ---------------- Discover ----------------
     val discover: StateFlow<List<DiscoverEntity>> = a.db.discover().observeVisible().stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
     val discoverRunning = com.dealhunter.app.engine.DiscoverEngine.running
@@ -117,6 +148,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun openDiscover(d: DiscoverEntity) {
         discoverDetail.value = d
         com.dealhunter.app.engine.DiscoverEngine.learn(a, d.interest, 1)
+        notePick(com.dealhunter.app.engine.Taste.Kind.OPEN, d)
     }
     fun closeDiscover() { discoverDetail.value = null }
     fun showDiscover(id: Long) = viewModelScope.launch { a.db.discover().byId(id)?.let { openDiscover(it) } }
@@ -136,15 +168,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val saved = !cur.saved
             a.db.discover().setSaved(id, saved)
             com.dealhunter.app.engine.DiscoverEngine.learn(a, cur.interest, if (saved) 2 else -2)
+            notePick(if (saved) com.dealhunter.app.engine.Taste.Kind.SAVE else com.dealhunter.app.engine.Taste.Kind.UNSAVE, cur)
             if (discoverDetail.value?.id == id) discoverDetail.value = cur.copy(saved = saved)
         }
     }
     fun hideDiscover(d: DiscoverEntity) = viewModelScope.launch {
         a.db.discover().setHidden(d.id, true)
         com.dealhunter.app.engine.DiscoverEngine.learn(a, d.interest, -2)
+        notePick(com.dealhunter.app.engine.Taste.Kind.HIDE, d)
         if (discoverDetail.value?.id == d.id) discoverDetail.value = null
         undoable.tryEmit("Hidden - Discover will show fewer like it" to {
-            viewModelScope.launch { a.db.discover().setHidden(d.id, false); com.dealhunter.app.engine.DiscoverEngine.learn(a, d.interest, 2) }
+            viewModelScope.launch { a.db.discover().setHidden(d.id, false); com.dealhunter.app.engine.DiscoverEngine.learn(a, d.interest, 2); notePick(com.dealhunter.app.engine.Taste.Kind.UNHIDE, d) }
         })
     }
     /** The alert that already watches these search words, if any. */
@@ -155,7 +189,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun openWatched() { discoverDetail.value = null; detail.value = null; goTab.tryEmit("alerts") }
     private val watchBusy = java.util.Collections.synchronizedSet(HashSet<String>())
     /** "Watch price": turn a pick into an alert (price cap 10% above today's price), then check it straight away. Never twice. */
-    fun watchDiscover(d: DiscoverEntity) = watch(com.dealhunter.app.engine.Discover.watchQuery(d.title), maxPrice = kotlin.math.ceil(d.price * 1.10))
+    fun watchDiscover(d: DiscoverEntity) = notePick(com.dealhunter.app.engine.Taste.Kind.WATCH, d).let { watch(com.dealhunter.app.engine.Discover.watchQuery(d.title), maxPrice = kotlin.math.ceil(d.price * 1.10)) }
     /** "Watch price" on a search result's deal page. */
     fun watchListing(d: ListingEntity) = watch(com.dealhunter.app.engine.Discover.watchQuery(d.title), maxPrice = kotlin.math.ceil(d.landed * 1.10))
     /** "Watch this search": the search words and its price / condition / store filters become an alert. */
@@ -191,6 +225,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val t = text.trim()
         if (t.isEmpty()) return
         val p = com.dealhunter.app.engine.DealSearch.parse(t)
+        if (!force) note(com.dealhunter.app.engine.Taste.Kind.SEARCH, p.text.ifBlank { t })
         searchFilters.value = com.dealhunter.app.engine.DealSearch.Filters(minPrice = p.minPrice, maxPrice = p.maxPrice, condition = p.condition ?: "ANY")
         com.dealhunter.app.engine.SearchEngine.search(viewModelScope, a, t, force)
         val list = (listOf(t) + recentSearches.value.filterNot { it.equals(t, ignoreCase = true) }).take(8)
@@ -200,11 +235,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun clearSearch() = com.dealhunter.app.engine.SearchEngine.clear()
     fun forgetRecentSearches() { recentSearches.value = emptyList(); searchPrefs.edit().remove("recent").apply() }
     /** A result opens the same deal page as alert deals (live price, history, review check). */
-    fun openHit(h: com.dealhunter.app.engine.DealSearch.Hit) { with(com.dealhunter.app.engine.SearchEngine) { detail.value = h.toListing() } }
+    fun openHit(h: com.dealhunter.app.engine.DealSearch.Hit) { with(com.dealhunter.app.engine.SearchEngine) { val l = h.toListing(); detail.value = l; noteDeal(com.dealhunter.app.engine.Taste.Kind.DEAL_OPEN, l) } }
     /** "Delete my preferences": interests, keywords, styles, what was learned, and all Discover picks (saved and hidden too). */
     fun deleteDiscoverPrefs() = viewModelScope.launch {
         a.settings.update { it.withoutDiscoverPrefs() }
         com.dealhunter.app.engine.DiscoverEngine.forget(a)
+        com.dealhunter.app.engine.TasteStore.clear(a); tasteProfile.value = null
         a.db.discover().deleteAll()
         discoverDetail.value = null
         Scheduler.sync(a)
@@ -273,6 +309,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun dismissDeal(id: Long) = viewModelScope.launch {
         a.db.listings().byId(id)?.let { l ->
             a.db.dismissListing(l)
+            noteDeal(com.dealhunter.app.engine.Taste.Kind.DISMISS, l)
             undoable.tryEmit("Deal dismissed" to { viewModelScope.launch { a.db.dismissals().remove(l.alertId, l.itemKey); a.db.listings().undismiss(l.id) } })
         }
     }
@@ -410,7 +447,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     } catch (e: com.dealhunter.app.net.SiteUnreadableException) {
         emptyList<com.dealhunter.app.net.RawListing>() to "This store's site refuses to show results to the app (there is no check to complete). Set up the free Google lookup in Stores to cover it."
     } catch (e: com.dealhunter.app.net.BotBlockException) {
-        emptyList<com.dealhunter.app.net.RawListing>() to "This site showed a bot check / captcha. Open it with \"Verify in browser\" on the Stores tab, complete the check yourself, then test again."
+        emptyList<com.dealhunter.app.net.RawListing>() to "This site showed a bot check / captcha. Open it with \"Verify in browser\" in Settings > Stores, complete the check yourself, then test again."
     } catch (e: Exception) { emptyList<com.dealhunter.app.net.RawListing>() to "Couldn't load it: ${e.message}" }
 
     val testResults = MutableStateFlow<List<com.dealhunter.app.engine.TestResult>?>(null)
@@ -478,6 +515,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val s = a.settings.current()
             val o = com.dealhunter.app.engine.ReviewEngine.check(a.db, a.settings, text, origin = "link", allowBrowser = s.allowBrowserFallback, force = force)
             reviewBusy.value = false
+            o.entity?.let { note(com.dealhunter.app.engine.Taste.Kind.REVIEW, it.title, store = it.store) }
             if (o.entity != null) reviewOpen.value = o.entity else reviewError.value = o.error
         }
     }

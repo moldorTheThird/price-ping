@@ -225,7 +225,7 @@ object Scheduler {
         val s = app.settings.current()
         val wm = WorkManager.getInstance(ctx)
         val alerts = app.db.alerts().enabledCount()
-        val discover = s.discoverRefreshMin > 0 && s.hasDiscoverPrefs
+        val discover = s.discoverRefreshMin > 0 && (s.hasDiscoverPrefs || s.personalized)
         val bought = app.db.purchases().watchingCount() > 0
         if (!s.onboarded || (alerts == 0 && !discover && !bought)) { wm.cancelUniqueWork(NAME); return }
         // alerts set the pace; with only Discover to refresh (or only purchases to watch, every 6 hours), the slower interval is used

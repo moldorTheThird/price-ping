@@ -51,6 +51,7 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.layout.onSizeChanged
 import kotlin.math.roundToInt
 
+private val personalReasons = listOf("Because you", "Like deals you", "Goes with something", "More in ")
 private const val SAVED = "__saved__"
 private const val TRENDING = "__trending__"
 private const val NEWEST = "__newest__"
@@ -81,7 +82,9 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
     var filter by rememberSaveable { mutableStateOf<String?>(null) }
     var searching by rememberSaveable { mutableStateOf(false) }
     val lastSearch by vm.search.collectAsState()
-    LaunchedEffect(s.hasDiscoverPrefs, s.discoverSetupDone) { if (s.hasDiscoverPrefs || s.discoverSetupDone) vm.discoverOpened() }
+    LaunchedEffect(s.hasDiscoverPrefs, s.discoverSetupDone, s.personalized) { if (s.hasDiscoverPrefs || s.discoverSetupDone || s.personalized) vm.discoverOpened() }
+    // something to rank by: chosen interests, or learned activity
+    val tailored = s.hasDiscoverPrefs || s.personalized
 
     val pull = rememberPullToRefreshState()
     if (pull.isRefreshing) LaunchedEffect(true) {
@@ -90,7 +93,7 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
         pull.endRefresh()
         if (r.error == null) h.confirm()
     }
-    val needsSetup = !s.hasDiscoverPrefs && !s.discoverSetupDone
+    val needsSetup = !s.hasDiscoverPrefs && !s.discoverSetupDone && !s.personalized
     val loadingMore by vm.discoverLoadingMore.collectAsState()
     val moreLeft by vm.discoverMoreLeft.collectAsState()
     val visible = remember(picks, filter) {
@@ -111,7 +114,7 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
         if (filter == SAVED || filter == TRENDING || filter == NEWEST || filter == DISCOUNT) emptyList()
         else {
             val good = visible.filter { it.score >= 60 }
-            val mine = good.filter { it.interest != null || !s.hasDiscoverPrefs }
+            val mine = good.filter { it.interest != null || !tailored }
             (mine.take(6) + if (mine.size < 3) (good - mine.toSet()).take(3 - mine.size) else emptyList())
         }
     }
@@ -145,13 +148,17 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
                     ScreenHeader("Discover", when {
                         needsSetup -> "Deals picked for what you're into"
                         running && picks.isEmpty() -> "Finding the best deals for you..."
-                        else -> "${picks.size} pick${if (picks.size == 1) "" else "s"} - updated ${ago(vm.discoverLast())}"
-                    }) { IconButton(onClick = { h.tap(); onSetup() }) { Icon(Icons.Rounded.Tune, "Edit interests") } }
+                        else -> (if (s.personalized) "Personalized \u00b7 " else "") + "${picks.size} pick${if (picks.size == 1) "" else "s"} \u00b7 updated ${ago(vm.discoverLast())}"
+                    }) {
+                        IconButton(onClick = { h.tap(); onSetup() }) { Icon(Icons.Rounded.Tune, "Edit interests") }
+                        SettingsGear()
+                    }
                 }
             }
             item { SearchPill(lastSearch?.raw, onClick = { searching = true }, modifier = Modifier.padding(horizontal = 16.dp)) }
             if (needsSetup) item { SetupCard(onSetup) { vm.updateSettings { it.copy(discoverSetupDone = true) }; vm.refreshDiscover() } }
             else {
+                if (!s.personalized && !s.personalizeOffered) item(key = "offer") { PersonalizeCard(onOn = { vm.setPersonalized(true) }, onNo = { vm.declinePersonalized() }) }
                 if (picks.isNotEmpty()) item {
                     LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         item { FilterChip(filter == null, { filter = null }, label = { Text("For you") }, leadingIcon = { Icon(Icons.Rounded.AutoAwesome, null, Modifier.size(16.dp)) }) }
@@ -209,7 +216,7 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
                 }
                 if (picks.isNotEmpty()) item {
                     Text(
-                        "Picks come from public deal feeds (Slickdeals, DealNews, Ben's Bargains), ranked by how well they match you, how big the saving is, how popular they are and how fresh. Always confirm the price at the store.",
+                        "Picks come from public deal feeds (Slickdeals, DealNews, Ben's Bargains), ranked by how well they match you" + (if (s.personalized) " (including what you've searched, watched, bought, saved and hidden)" else "") + ", how big the saving is, how popular they are and how fresh. Always confirm the price at the store.",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
                     )
                 }
@@ -242,6 +249,29 @@ private fun SetupCard(onSetup: () -> Unit, onSkip: () -> Unit) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onSetup) { Text("Pick interests") }
                 TextButton(onClick = onSkip) { Text("Just show top deals") }
+            }
+        }
+    }
+}
+
+/** Offered once: personalization is off until the user says yes. */
+@Composable
+private fun PersonalizeCard(onOn: () -> Unit, onNo: () -> Unit) {
+    val h = rememberHaptics()
+    Card(Modifier.fillMaxWidth().padding(horizontal = 16.dp), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(Icons.Rounded.AutoAwesome, null, tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                Spacer(Modifier.width(8.dp))
+                Text("Make Discover yours", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            }
+            Text(
+                "Rank deals by what you search, watch, buy, save and hide. It stays on this phone, and you can see or delete it any time in Settings > Discover.",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { h.confirm(); onOn() }) { Text("Turn on") }
+                TextButton(onClick = { h.tap(); onNo() }) { Text("Not now") }
             }
         }
     }
@@ -287,7 +317,10 @@ internal fun PickCard(d: DiscoverEntity, onOpen: () -> Unit) {
                 Text(d.title, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 PriceLine(d, big = false)
                 Text(listOfNotNull(d.store, d.source, ago(d.postedAt)).joinToString(" - "), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                if (d.summary.isNotBlank()) Text(d.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                // why it is here, when it is here because of the user's own activity; otherwise what the post says
+                val why = d.reasons.lineSequence().firstOrNull()?.takeIf { r -> personalReasons.any { r.startsWith(it) } }
+                if (why != null) Text(why, style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+                else if (d.summary.isNotBlank()) Text(d.summary, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
                 DealExtras(d, compact = true)
             }
             Spacer(Modifier.width(8.dp))
@@ -361,6 +394,7 @@ private fun Tag(text: String) = Text(text, Modifier.clip(RoundedCornerShape(6.dp
 private fun interestLabel(id: String?): String? = when (id) {
     null -> "Popular"
     "custom" -> "Your keywords"
+    "you" -> "For you"
     else -> Discover.interest(id)?.let { "${it.emoji} ${it.label}" }
 }
 
@@ -471,7 +505,7 @@ fun DiscoverDetail(vm: AppViewModel, d: DiscoverEntity, onClose: () -> Unit) {
                     }
                 }
                 IconButton(onClick = {
-                    h.tap()
+                    h.tap(); vm.notePick(com.dealhunter.app.engine.Taste.Kind.SHARE, d)
                     runCatching {
                         ctx.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
                             .putExtra(Intent.EXTRA_TEXT, "${d.title}\n${money(d.price)}${d.store?.let { " at $it" } ?: ""}\n${d.url}"), "Share deal").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
@@ -556,7 +590,7 @@ fun DiscoverDetail(vm: AppViewModel, d: DiscoverEntity, onClose: () -> Unit) {
                 }
                 Spacer(Modifier.height(8.dp))
             }
-            Button(onClick = { h.tap(); open(d.url) }, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
+            Button(onClick = { h.tap(); vm.notePick(com.dealhunter.app.engine.Taste.Kind.VISIT, d); open(d.url) }, modifier = Modifier.fillMaxWidth().padding(16.dp)) {
                 Icon(Icons.Rounded.Public, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Open deal")
             }
         }
@@ -628,7 +662,7 @@ fun DiscoverSetupScreen(vm: AppViewModel, s: AppSettings, onDone: () -> Unit) {
         Column(Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 24.dp)) {
             Text(
                 "Discover finds the best deals in these and learns from what you open, save and hide. Everything stays on your phone; " +
-                    "Settings > Discover > Delete my preferences erases it.",
+                    "Settings > Discover has the personalization switch and Delete my preferences.",
                 style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(bottom = 12.dp),
             )
             InterestEditor(vm, s)

@@ -108,7 +108,7 @@ fun ReviewsScreen(vm: AppViewModel, s: AppSettings) {
     }
 
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { ScreenHeader("Review check", "Spot fake, paid and bot-written reviews") }
+        item { ScreenHeader("Reviews", "Spot fake, paid and bot-written reviews") { SettingsGear() } }
         item {
             ElevatedCard(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {

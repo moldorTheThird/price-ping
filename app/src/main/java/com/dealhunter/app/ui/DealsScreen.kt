@@ -58,20 +58,30 @@ fun DealsScreen(vm: AppViewModel) {
     val listState = rememberLazyListState()
     LaunchedEffect(focusId, shown.size) {
         val idx = shown.indexOfFirst { it.id == focusId }
-        if (idx >= 0) listState.animateScrollToItem(idx + 2 + (if (alerts.size > 1) 1 else 0))
+        if (idx >= 0) listState.animateScrollToItem(idx + 2)
     }
 
     LazyColumn(state = listState, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { ScreenHeader("Deals", "${shown.size} listing(s) - tap one for photos, live price and history") }
-        if (alerts.size > 1) item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                item { FilterChip(filter == -1L, { filter = -1L }, label = { Text("All") }) }
-                items(alerts, key = { it.id }) { a -> FilterChip(filter == a.id, { filter = a.id }, label = { Text(a.name) }) }
-            }
-        }
+        item { ScreenHeader("Deals", if (shown.size == 1) "1 listing from your alerts" else "${shown.size} listings from your alerts") { SettingsGear() } }
+        // one row: how to sort, then which alert
         if (deals.isNotEmpty()) item {
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(Sort.entries) { s -> FilterChip(sort == s, { sort = s }, label = { Text(s.label) }, leadingIcon = if (sort == s) { { Icon(Icons.Rounded.Check, null, Modifier.size(16.dp)) } } else null) }
+                item {
+                    var open by remember { mutableStateOf(false) }
+                    Box {
+                        AssistChip(onClick = { open = true }, label = { Text(sort.label) },
+                            leadingIcon = { Icon(Icons.Rounded.SwapVert, "Sort", Modifier.size(18.dp)) },
+                            trailingIcon = { Icon(Icons.Rounded.ArrowDropDown, null, Modifier.size(18.dp)) })
+                        DropdownMenu(open, { open = false }) {
+                            Sort.entries.forEach { s -> DropdownMenuItem(text = { Text(s.label) }, onClick = { sort = s; open = false },
+                                leadingIcon = { if (sort == s) Icon(Icons.Rounded.Check, null) else Spacer(Modifier.size(24.dp)) }) }
+                        }
+                    }
+                }
+                if (alerts.size > 1) {
+                    item { FilterChip(filter == -1L, { filter = -1L }, label = { Text("All") }) }
+                    items(alerts, key = { it.id }) { a -> FilterChip(filter == a.id, { filter = a.id }, label = { Text(a.name) }) }
+                }
             }
         }
         if (shown.isEmpty()) item {
@@ -107,11 +117,12 @@ fun DealCard(d: ListingEntity, alertName: String?, highlight: Boolean, modifier:
                     if (d.shipping == 0.0) { Spacer(Modifier.width(6.dp)); Text("free ship", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 Text(
-                    d.retailerName + (if (d.condition != "NEW" && d.condition != "UNKNOWN") " - ${d.condition.lowercase()}" else "") + (alertName?.let { " - $it" } ?: ""),
+                    d.retailerName + (if (d.condition != "NEW" && d.condition != "UNKNOWN") " \u00b7 ${d.condition.lowercase()}" else "") + (alertName?.let { " \u00b7 $it" } ?: ""),
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 note?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFF16A34A), fontWeight = FontWeight.Medium, maxLines = 1) }
-                Text("Trust ${trustLabel(d.credibility)} (${d.credibility})", style = MaterialTheme.typography.labelSmall, color = trustColor(d.credibility))
+                // high trust is the normal case and says nothing: only doubts are spelled out
+                if (d.credibility < 80) Text("Trust ${trustLabel(d.credibility)} (${d.credibility})", style = MaterialTheme.typography.labelSmall, color = trustColor(d.credibility))
                 warning?.let { Text("! $it", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.error, maxLines = 1, overflow = TextOverflow.Ellipsis) }
             }
             Spacer(Modifier.width(8.dp))
@@ -384,7 +395,7 @@ fun DealDetail(vm: AppViewModel, d0: ListingEntity, alertName: String?, onClose:
                     Spacer(Modifier.height(8.dp))
                 }
                 Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Button(onClick = { h.tap(); open(d.url.ifBlank { "https://www.google.com/search?q=" + Uri.encode(d.title) }) }, modifier = Modifier.weight(1f)) {
+                    Button(onClick = { h.tap(); vm.noteDeal(com.dealhunter.app.engine.Taste.Kind.VISIT, d); open(d.url.ifBlank { "https://www.google.com/search?q=" + Uri.encode(d.title) }) }, modifier = Modifier.weight(1f)) {
                         Icon(Icons.Rounded.Public, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Open at ${d.retailerName.take(18)}", maxLines = 1)
                     }
                     if (d.alertId < 0) {

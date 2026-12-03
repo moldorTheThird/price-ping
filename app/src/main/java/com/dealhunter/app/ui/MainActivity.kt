@@ -11,6 +11,7 @@ import androidx.activity.viewModels
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.*
@@ -100,8 +101,6 @@ private val tabs = listOf(
     Tab("alerts", "Alerts", Icons.Rounded.NotificationsActive),
     Tab("deals", "Deals", Icons.Rounded.Sell),
     Tab("reviews", "Reviews", Icons.Rounded.RateReview),
-    Tab("stores", "Stores", Icons.Rounded.Storefront),
-    Tab("settings", "Settings", Icons.Rounded.Settings),
 )
 
 private val tabRoutes = tabs.map { it.route }.toSet()
@@ -139,6 +138,12 @@ fun AppRoot(vm: AppViewModel, s: com.dealhunter.app.data.AppSettings) {
         vm.goTab.collect { if (it == "amazon/signin") nav.navigate(it) else go(it) }
     }
 
+    val blockedStores by vm.blocked.collectAsState()
+    val shell = Shell(openSettings = { nav.navigate("settings") { launchSingleTop = true } }, openStores = { nav.navigate("stores") { launchSingleTop = true } },
+        storesNeedingCheck = blockedStores.count { it !in s.disabledRetailers })
+    LaunchedEffect(dest?.route) { vm.refreshBlocked() }
+
+    CompositionLocalProvider(LocalShell provides shell) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         bottomBar = {
@@ -190,8 +195,14 @@ fun AppRoot(vm: AppViewModel, s: com.dealhunter.app.data.AppSettings) {
             composable("alerts") { AlertsScreen(vm, s, onEdit = { nav.navigate("alert/$it") }) }
             composable("deals") { DealsScreen(vm) }
             composable("reviews") { ReviewsScreen(vm, s) }
-            composable("stores") { StoresScreen(vm, s, onSite = { nav.navigate("site/$it") }, onVerify = { u, id -> nav.navigate("verify/${android.net.Uri.encode(u)}/${android.net.Uri.encode(id)}") }) }
-            composable("settings") { SettingsScreen(vm, s, onDiscoverSetup = { nav.navigate("discover/setup") }, onStorage = { nav.navigate("storage") }, onAmazonSignIn = { nav.navigate("amazon/signin") }) }
+            composable("stores") { StoresScreen(vm, s, onBack = { nav.popBackStack() }, onSite = { nav.navigate("site/$it") }, onVerify = { u, id -> nav.navigate("verify/${android.net.Uri.encode(u)}/${android.net.Uri.encode(id)}") }) }
+            composable("settings") { SettingsScreen(vm, s, onBack = { nav.popBackStack() }, onPage = { nav.navigate("settings/${it.id}") }, onStores = { nav.navigate("stores") }) }
+            SettingsPage.entries.forEach { p ->
+                composable("settings/${p.id}") {
+                    SettingsSubScreen(vm, s, p, onBack = { nav.popBackStack() }, onPage = { nav.navigate("settings/${it.id}") },
+                        onDiscoverSetup = { nav.navigate("discover/setup") }, onStorage = { nav.navigate("storage") }, onAmazonSignIn = { nav.navigate("amazon/signin") })
+                }
+            }
             composable("amazon/signin") {
                 VerifyScreen(com.dealhunter.app.net.AmazonAccount.SIGN_IN_URL, onDone = { nav.popBackStack() }, vm = vm,
                     title = "Sign in to Amazon",
@@ -211,6 +222,11 @@ fun AppRoot(vm: AppViewModel, s: com.dealhunter.app.data.AppSettings) {
             }
         }
     }
+    // lists scroll under the status bar: a near-solid strip keeps them from running into the clock
+    // (the wrapper matters: the surface behind hands its own minimum size to direct children, which would stretch the strip)
+    Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.TopCenter) {
+        Box(Modifier.fillMaxWidth().windowInsetsTopHeight(WindowInsets.statusBars).background(MaterialTheme.colorScheme.background.copy(alpha = 0.94f)))
+    }
     // A tapped deal or Discover pick opens full-screen on top of everything (Back closes it); it rises in and sinks away.
     Overlay(pick, key = { it.id }) { d -> DiscoverDetail(vm, d, onClose = { vm.closeDiscover() }) }
     Overlay(detail, key = { it.id }) { d -> DealDetail(vm, d, alertsNow.takeIf { it.size > 1 }?.firstOrNull { it.id == d.alertId }?.name, onClose = { vm.closeDetail() }) }
@@ -220,6 +236,7 @@ fun AppRoot(vm: AppViewModel, s: com.dealhunter.app.data.AppSettings) {
     // messages sit on top of everything, so "Watching...", "Dismissed - Undo" etc. are seen on the full-screen pages too
     Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomCenter) {
         SnackbarHost(snack, Modifier.navigationBarsPadding().padding(bottom = 88.dp))
+    }
     }
 }
 

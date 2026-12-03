@@ -61,7 +61,7 @@ object SearchEngine {
             val started = System.currentTimeMillis()
             state.value = State(raw, parsed, true, stores, emptyList(), started)
             if (chosen.isEmpty()) {
-                state.value = State(raw, parsed, false, stores, emptyList(), started, "No stores are switched on. Turn some on in the Stores tab.")
+                state.value = State(raw, parsed, false, stores, emptyList(), started, "No stores are switched on. Turn some on in Settings > Stores.")
                 return@launch
             }
             val reviews = app.db.reviews().since(started - 30L * 86_400_000)

@@ -34,6 +34,7 @@ private fun lightScheme(a: Color): ColorScheme {
         secondary = sec, onSecondary = Color.White,
         secondaryContainer = lerp(sec, Color.White, 0.88f), onSecondaryContainer = lerp(sec, Color.Black, 0.5f),
         tertiary = Color(0xFFD97706), onTertiary = Color.White,
+        tertiaryContainer = Color(0xFFFDF0D5), onTertiaryContainer = Color(0xFF5C3A00),
         background = Color(0xFFF6F7F9), onBackground = Color(0xFF0F172A),
         surface = Color(0xFFF6F7F9), onSurface = Color(0xFF0F172A),
         surfaceVariant = Color(0xFFE6EAF0), onSurfaceVariant = Color(0xFF475569),
@@ -54,12 +55,14 @@ private fun darkScheme(a: Color, amoled: Boolean): ColorScheme {
         secondary = sec, onSecondary = Color(0xFF0F172A),
         secondaryContainer = lerp(sec, Color.Black, 0.6f), onSecondaryContainer = lerp(sec, Color.White, 0.75f),
         tertiary = Color(0xFFFBBF24), onTertiary = Color(0xFF1C1300),
+        tertiaryContainer = Color(0xFF3A2D0C), onTertiaryContainer = Color(0xFFFCE3A1),
+        errorContainer = Color(0xFF4A1C1A), onErrorContainer = Color(0xFFF9DEDC),
         background = c[0], onBackground = Color(0xFFE6EAF0),
         surface = c[0], onSurface = Color(0xFFE6EAF0),
         surfaceVariant = c[3], onSurfaceVariant = Color(0xFF9AA6B8),
         surfaceContainerLowest = c[0], surfaceContainerLow = c[1],
         surfaceContainer = c[2], surfaceContainerHigh = c[3], surfaceContainerHighest = c[4],
-        outline = Color(0xFF5B6678), outlineVariant = Color(0xFF2A313C),
+        outline = Color(0xFF5B6678), outlineVariant = Color(0xFF232A34),
         error = Color(0xFFF2B8B5),
     )
 }

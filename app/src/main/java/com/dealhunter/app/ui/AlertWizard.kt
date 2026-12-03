@@ -146,12 +146,12 @@ fun AlertWizardScreen(vm: AppViewModel, s: AppSettings, id: Long, onDone: () -> 
                         Checkbox(sid in picked, { c -> picked = if (c) picked + sid else picked - sid }, enabled = ready)
                         Column {
                             Text(label, style = MaterialTheme.typography.bodyLarge)
-                            if (!ready) Text("Not set up yet - add it in the Stores tab", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            if (!ready) Text("Not set up yet - add it in Settings > Stores", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
                 if (onlyMode && picked.isEmpty()) Text("Pick at least one store to continue.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
-                Explain("More stores means a better picture of the real market price, which makes deal scores more accurate. You can add more stores or your own sites in the Stores tab.")
+                Explain("More stores means a better picture of the real market price, which makes deal scores more accurate. You can add more stores or your own sites in Settings > Stores.")
             }
             3 -> {
                 StepHeading("How picky should I be?", "Every listing gets a deal score from 0 to 100. Choose when you want a notification.")

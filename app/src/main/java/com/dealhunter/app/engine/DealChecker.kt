@@ -239,7 +239,7 @@ class DealChecker(
                 if (r.isNotEmpty()) { if (useCache) SearchCache.put(cacheKey, r); return r to null }
             } catch (e: BotBlockException) {
                 Cooldown.trip(src.id)
-                err = "bot check - paused until ${Cooldown.untilText(src.id)}" + (if (src.id == "ebay") " (free eBay API keys in the Stores tab avoid this)" else "")
+                err = "bot check - paused until ${Cooldown.untilText(src.id)}" + (if (src.id == "ebay") " (free eBay API keys in Settings > Stores avoid this)" else "")
             } catch (e: SiteUnreadableException) {
                 Cooldown.softTrip(src.id)
                 err = "site won't show results to the app (nothing to verify) - retrying after ${Cooldown.untilText(src.id)}; Google lookup used if set up"

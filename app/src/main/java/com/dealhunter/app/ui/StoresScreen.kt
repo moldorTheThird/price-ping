@@ -1,6 +1,10 @@
 ﻿package com.dealhunter.app.ui
 
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -30,16 +34,20 @@ fun verifyUrl(template: String, alerts: List<AlertEntity>): String {
 }
 
 @Composable
-fun StoresScreen(vm: AppViewModel, s: AppSettings, onSite: (Long) -> Unit, onVerify: (String, String) -> Unit) {
+fun StoresScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onSite: (Long) -> Unit, onVerify: (String, String) -> Unit) {
     val blocked by vm.blocked.collectAsState()
     val alertList by vm.alerts.collectAsState()
     LaunchedEffect(Unit) { vm.refreshBlocked() }
     val sites by vm.sites.collectAsState()
     var credFor by remember { mutableStateOf<RetailerDef?>(null) }
+    var openStore by rememberSaveable { mutableStateOf<String?>(null) }
+    val h = rememberHaptics()
+    // stores waiting for a check come first, the simulated Demo Store last
+    val ordered = remember(blocked) { Catalog.all.sortedBy { if (it.id in blocked) 0 else if (it.kind == Kind.DEMO) 2 else 1 } }
 
     LazyColumn(contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        item { ScreenHeader("Stores", "Where Price Ping looks") }
-        items(Catalog.all, key = { it.id }) { r ->
+        item { ScreenHeader("Stores", "Where Price Ping looks - tap a store for details", onBack = onBack) }
+        items(ordered, key = { it.id }) { r ->
             val on = r.id !in s.disabledRetailers
             val src = Providers.forRetailer(r, s)
             val apiOn = r.kind == Kind.API && r.id in s.apiEnabled
@@ -48,11 +56,12 @@ fun StoresScreen(vm: AppViewModel, s: AppSettings, onSite: (Long) -> Unit, onVer
             val paused = on && Cooldown.blocked(r.id)
             val needsV = on && r.id in blocked
             Card(
-                Modifier.fillMaxWidth(),
+                Modifier.fillMaxWidth().clickable { h.tap(); openStore = if (openStore == r.id) null else r.id },
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             ) {
-                Column(Modifier.padding(16.dp)) {
+                val expanded = openStore == r.id
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 10.dp).animateContentSize(tween(Motion.ms(220)))) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Dot(Color(r.brandColor), 14.dp); Spacer(Modifier.width(12.dp))
                         Column(Modifier.weight(1f)) {
@@ -76,8 +85,8 @@ fun StoresScreen(vm: AppViewModel, s: AppSettings, onSite: (Long) -> Unit, onVer
                         }
                         Switch(on, { c -> vm.updateSettings { it.copy(disabledRetailers = if (c) it.disabledRetailers - r.id else it.disabledRetailers + r.id) } })
                     }
-                    Text(r.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
-                    if (r.kind == Kind.API) {
+                    if (expanded) Text(r.note, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 8.dp))
+                    if (expanded && r.kind == Kind.API) {
                         Row(Modifier.padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Text("Use official API", style = MaterialTheme.typography.bodyLarge)
@@ -92,7 +101,7 @@ fun StoresScreen(vm: AppViewModel, s: AppSettings, onSite: (Long) -> Unit, onVer
                             Icon(Icons.Rounded.Public, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text("Verify in browser")
                         }
                     }
-                    if (r.fields.isNotEmpty() && (r.kind != Kind.API || apiOn)) {
+                    if (expanded && r.fields.isNotEmpty() && (r.kind != Kind.API || apiOn)) {
                         OutlinedButton(onClick = { credFor = r }, modifier = Modifier.padding(top = 8.dp)) {
                             Icon(Icons.Rounded.Link, null, Modifier.size(18.dp)); Spacer(Modifier.width(6.dp)); Text(if (ready) "Edit keys" else "Add keys")
                         }
