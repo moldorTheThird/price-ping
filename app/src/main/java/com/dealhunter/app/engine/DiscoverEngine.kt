@@ -221,9 +221,12 @@ object DiscoverEngine {
 
         // pings: only new standouts, never on the very first fill, at most 2 per refresh and the user's daily limit
         var sent = 0
-        if (notify && s.discoverNotify && hadAny) {
+        if (notify && s.discoverNotify && hadAny && Notifier.canPost(app)) {
+            val announced = DealChecker.announcedFor(app, app.db)
             val room = (s.discoverPerDay - dao.notifiedSince(now - 86_400_000L)).coerceAtLeast(0).coerceAtMost(2)
-            fresh.filter { it.score >= s.discoverNotifyMin && !it.hidden }.sortedByDescending { it.score }.take(room).forEach { d ->
+            // a pick that left the feed and came back, or that an alert already announced, stays quiet unless it is cheaper
+            fresh.filter { it.score >= s.discoverNotifyMin && !it.hidden }.sortedByDescending { it.score }.asSequence()
+                .filter { announced.claim(it.title, it.price, listOf("d:" + it.itemKey), now) }.take(room).forEach { d ->
                 Notifier.notifyDiscover(app, d)
                 dao.markNotified(d.id, now); sent++
             }

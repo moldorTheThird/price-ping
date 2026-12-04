@@ -57,13 +57,14 @@ object SaleHeadsUp {
         for (p in posts) {
             if (p.startsAt <= now || p.startsAt > now + 7 * DAY) continue
             val key = "post:${alert.id}:${p.url.hashCode()}"
-            if (key in done) continue
+            val any = "url:${p.url.hashCode()}"          // another alert matching the same announcement stays quiet too
+            if (key in done || any in done || any in keys(ctx, now)) continue
             if (!matches(alert, p)) continue
             val day = SaleCalendar.dateText(java.time.Instant.ofEpochMilli(p.startsAt).atZone(ZoneId.systemDefault()).toLocalDate())
             val price = p.price?.let { " for about $%,.2f".format(it) } ?: ""
             Notifier.notifyInfo(ctx, 80_000 + (key.hashCode() and 0xFFFF), "Coming $day: ${alert.name}",
                 "${p.title}$price" + (p.store?.let { " at $it" } ?: "") + ". Community-reported - confirm at the store when it starts.", p.url)
-            mark(ctx, key, now)
+            mark(ctx, key, now); mark(ctx, any, now)
         }
     }
 

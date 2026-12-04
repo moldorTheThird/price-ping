@@ -3,7 +3,7 @@ import com.dealhunter.app.net.RawListing
 import org.junit.Assert.*
 import org.junit.Test
 
-/** 2.0.0: price verification, the notification gate (real discount, no repeats) and the chart dots. */
+/** 2.0.0: price verification, the notification gate (real discount) and the chart dots. */
 class GateTest {
     private val now = 1_795_000_000_000L
     private val H = 3_600_000L
@@ -59,22 +59,6 @@ class GateTest {
         val hist = listOf(120.0, 118.0, 121.0, 119.0, 120.0, 122.0)
         assertTrue(AlertGate.evidence(e, hist, 50).any { it.contains("lowest price seen") })
         assertTrue(AlertGate.evidence(e, listOf(100.0, 101.0), 50).isEmpty())
-    }
-
-    @Test fun repeatsNeedAFurtherDropAndTime() {
-        assertTrue(AlertGate.repeatOk(null, 0, 100.0, now))
-        assertFalse(AlertGate.repeatOk(100.0, now - 30 * H, 99.0, now))            // 1% lower: not news
-        assertFalse(AlertGate.repeatOk(100.0, now - 2 * H, 80.0, now))             // 20% lower, but 2 hours ago
-        assertTrue(AlertGate.repeatOk(100.0, now - 30 * H, 85.0, now))
-        assertFalse(AlertGate.repeatOk(20.0, now - 30 * H, 18.5, now))             // under $3 and under 10%
-    }
-
-    @Test fun theSameProductAtAnotherStoreIsNotAnnouncedTwice() {
-        val recent = listOf(AlertGate.Recent("Samsung 990 EVO 1TB NVMe SSD", 80.0, now - 5 * H))
-        assertTrue(AlertGate.covered("Samsung 990 EVO 1TB NVMe M.2 SSD", 82.0, recent, now))        // 2.5% more: same news
-        assertFalse(AlertGate.covered("Samsung 990 EVO 1TB NVMe M.2 SSD", 70.0, recent, now))       // cheaper: new news
-        assertFalse(AlertGate.covered("Samsung 990 EVO 2TB NVMe M.2 SSD", 82.0, recent, now))       // different size
-        assertFalse(AlertGate.covered("Samsung 990 EVO 1TB NVMe M.2 SSD", 82.0, recent, now + 4 * 86_400_000L))
     }
 
     // ---------------- the chart dots ----------------

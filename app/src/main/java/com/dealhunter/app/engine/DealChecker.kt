@@ -22,6 +22,8 @@ class DealChecker(
     private val verifyPrices: Boolean = postNotifications,
     /** Lab hook: sees every store's raw result (before filtering). */
     private val onRaw: ((Source, List<RawListing>, String?) -> Unit)? = null,
+    /** What has already been announced. Runs that post nothing (tests, the lab) keep their own, in memory. */
+    private val announcedOverride: Announced? = if (postNotifications) null else Announced(),
 ) {
     suspend fun run(force: Boolean = false, onlyAlert: Long? = null): RunSummary = withContext(Dispatchers.IO) {
         val s = settings.current()
@@ -58,8 +60,9 @@ class DealChecker(
         var budget = s.maxNotifsPerRun
         var listingsTotal = 0; var notified = 0
         val pagesRead = HashMap<String, Int>()          // product pages read per store in this whole run
-        // what was announced in the last 3 days, by any alert: the same product at the same price or better is not news again
-        val recent = ArrayList<AlertGate.Recent>(db.listings().notifiedSince(now - 3L * 86_400_000).map { AlertGate.Recent(it.title, it.lastNotifiedPrice ?: it.landed, it.lastNotifiedAt) })
+        // announced once, by any alert or Discover: only a lower price is news again
+        val announced = announcedOverride ?: announcedFor(ctx, db)
+        val canShow = !postNotifications || Notifier.canPost(ctx)
         val errors = mutableListOf<String>()
 
         for (alert in due) {
@@ -147,10 +150,9 @@ class DealChecker(
                     PriceInsight.shortHistory(histCache[e.key]?.size ?: 0)?.let { "i:$it" },
                 )
                 val (score, breakdown) = ReviewScore.apply(e.finalScore, e.encode(notes), rv?.trust, rv?.grade ?: "?", rv?.confidence ?: 0, s.reviewWeight)
-                val worthy = score >= alert.minScore && e.notifiable && prev?.dismissed != true &&
-                    AlertGate.repeatOk(prev?.lastNotifiedPrice, prev?.lastNotifiedAt ?: 0L, e.landed, now) &&
-                    reasons.isNotEmpty() && !AlertGate.covered(e.raw.title, e.landed, recent, now) &&
-                    !ReviewScore.blocksNotification(rv?.trust, rv?.confidence ?: 0, s.reviewWeight)
+                val worthy = score >= alert.minScore && e.notifiable && prev?.dismissed != true && reasons.isNotEmpty() &&
+                    !ReviewScore.blocksNotification(rv?.trust, rv?.confidence ?: 0, s.reviewWeight) &&
+                    announced.allows(e.raw.title, e.landed, listOf(e.key, e.fingerprint), now)
                 return Decision(prev, score, breakdown, rv, reasons, worthy)
             }
 
@@ -225,8 +227,9 @@ class DealChecker(
                 val unproven = PriceStats.needsProof(ctx, e.cand.sourceId) && verdicts[e.key]?.kind != PriceVerify.Kind.CONFIRMED && verifyPrices && sourcesOverride == null
                 // nothing is announced before its page had a chance to say it is sold out
                 val looked = !verifyPrices || sourcesOverride != null || e.cand.sourceId == "feeds" || (e.key in verdicts && e.key !in unread)
-                val shouldNotify = d.worthy && !unproven && looked && notifyList.size < minOf(budget, 3)
-                if (shouldNotify) { lastNotified = e.landed; lastNotifiedAt = now; recent += AlertGate.Recent(e.raw.title, e.landed, now) }
+                val shouldNotify = d.worthy && !unproven && looked && canShow && notifyList.size < minOf(budget, 3) &&
+                    announced.claim(e.raw.title, e.landed, listOf(e.key, e.fingerprint), now)
+                if (shouldNotify) { lastNotified = e.landed; lastNotifiedAt = now }
                 if (prev != null && prev.itemKey != e.key) db.listings().deleteKey(alert.id, prev.itemKey)   // key was upgraded to the stable form
                 val entity = ListingEntity(
                     id = prev?.takeIf { it.itemKey == e.key }?.id ?: 0, alertId = alert.id, itemKey = e.key,
@@ -275,6 +278,20 @@ class DealChecker(
 
         // old data is removed by the daily cleaner (DataManager / CleanupWorker), which follows the storage policy
         RunSummary(due.size, listingsTotal, notified, errors)
+    }
+
+    companion object {
+        /** The app's record of what it has announced; the first time, filled with what earlier versions announced. */
+        suspend fun announcedFor(ctx: Context, db: AppDb): Announced {
+            val a = Announced.at(ctx.filesDir)
+            if (a.isNew) {
+                val now = System.currentTimeMillis()
+                val deals = db.listings().notifiedSince(1L).map { Announced.Entry(it.title, it.lastNotifiedPrice ?: it.landed, now, setOf(it.itemKey, it.fingerprint).filter { k -> k.isNotBlank() }.toSet()) }
+                val picks = db.discover().all().filter { it.notifiedAt > 0 }.map { Announced.Entry(it.title, it.price, now, setOf("d:" + it.itemKey)) }
+                a.seed(deals + picks, now)
+            }
+            return a
+        }
     }
 
     fun buildSources(s: AppSettings, sites: List<CustomSiteEntity>): List<Source> {

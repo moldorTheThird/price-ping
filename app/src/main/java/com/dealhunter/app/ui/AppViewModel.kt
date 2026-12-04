@@ -543,6 +543,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun clearHistory() = viewModelScope.launch {
         a.db.prices().deleteAll(); a.db.listings().deleteAll(); a.db.dismissals().clear()
+        com.dealhunter.app.engine.Announced.at(a.filesDir).clear()
         message.tryEmit("History and deals cleared")
     }
 

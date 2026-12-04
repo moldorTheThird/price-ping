@@ -1,10 +1,9 @@
 package com.dealhunter.app.engine
 
 /**
- * Whether a deal deserves a push notification. The score decides how good a deal looks; this decides whether it really is one and
- * whether the user already heard about it:
- *  - evidence: it must be clearly below what the same product costs elsewhere (or a real new low / a real store discount), not just score well;
- *  - repeats: the same listing speaks again only after a real further drop, and the same product at another store is not announced twice.
+ * Whether a deal deserves a push notification. The score decides how good a deal looks; this decides whether it really is one:
+ * it must be clearly below what the same product costs elsewhere (or a real new low / a real store discount), not just score well.
+ * Whether the user has already heard about it is [Announced]'s question.
  * Pure (no Android) so the desktop lab tests it.
  */
 object AlertGate {
@@ -38,14 +37,4 @@ object AlertGate {
         if ("lowest-30d" in e.raw.badges && (disc == null || disc >= 0)) reasons += "the store shows its lowest price in 30 days"
         return reasons
     }
-
-    /** The same listing may speak again only after a further drop of 10% (and $3), and not within 24 hours of the last notification. */
-    fun repeatOk(lastNotifiedPrice: Double?, lastNotifiedAt: Long, landed: Double, now: Long): Boolean =
-        lastNotifiedPrice == null || (landed <= lastNotifiedPrice * 0.90 && lastNotifiedPrice - landed >= 3.0 && now - lastNotifiedAt >= 24L * 3_600_000L)
-
-    data class Recent(val title: String, val landed: Double, val at: Long)
-
-    /** The same product at another listing or store was announced in the last 3 days at the same price or better: it is not news. */
-    fun covered(title: String, landed: Double, recent: List<Recent>, now: Long): Boolean =
-        recent.any { now - it.at <= 3L * 86_400_000L && it.landed <= landed * 1.03 && Comparables.sameProduct(title, it.title) }
 }

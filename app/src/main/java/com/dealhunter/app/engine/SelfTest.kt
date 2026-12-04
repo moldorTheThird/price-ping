@@ -95,18 +95,22 @@ object SelfTest {
             rec("5 provider crash + empty results survive", r.alertsChecked == 1 && r.errors.size >= 2 && db.alerts().get(id)?.lastError != null, "errors=${r.errors}")
         }
 
-        // 6. Price-drop re-notification rules (no spam, but a real further drop alerts again)
+        // 6. Announced once: again only for a lower price, even after the result was cleared and found anew
         var p = 200.0
-        scenario("6 re-notify only on a real drop (10%+, 3 dollars+, 24h+)", alert(), listOf(src("a", Fake { market() + L("T", "Sony XM5 Wireless Headphones target", p) }))) { c, db, _ ->
+        scenario("6 announced once, again only when cheaper", alert(), listOf(src("a", Fake { market() + L("T", "Sony XM5 Wireless Headphones target", p) }))) { c, db, id ->
             val n1 = c.run(force = true).notified
             val n2 = c.run(force = true).notified
-            p = 185.0                                  // 7.5% lower: not enough
+            p = 197.0                                  // a couple of dollars of wobble: quiet
             val n3 = c.run(force = true).notified
-            p = 150.0                                  // 25% lower but only seconds after the last alert: still quiet
+            db.listings().deleteForAlert(id)           // the result was cleared; the listing comes back
             val n4 = c.run(force = true).notified
-            db.openHelper.writableDatabase.execSQL("UPDATE listings SET lastNotifiedAt = lastNotifiedAt - 90000000")   // pretend 25 hours passed
+            p = 180.0                                  // really cheaper: news
             val n5 = c.run(force = true).notified
-            rec("6 re-notify only on a real drop (10%+, 3 dollars+, 24h+)", n1 == 1 && n2 == 0 && n3 == 0 && n4 == 0 && n5 == 1, "runs=$n1,$n2,$n3,$n4,$n5")
+            p = 200.0
+            val n6 = c.run(force = true).notified
+            p = 180.0                                  // back to a price already announced
+            val n7 = c.run(force = true).notified
+            rec("6 announced once, again only when cheaper", listOf(n1, n2, n3, n4, n5, n6, n7) == listOf(1, 0, 0, 0, 1, 0, 0), "runs=$n1,$n2,$n3,$n4,$n5,$n6,$n7")
         }
 
         // 7. Garbage prices are rejected
