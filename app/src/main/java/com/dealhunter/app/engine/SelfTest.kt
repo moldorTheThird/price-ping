@@ -587,8 +587,12 @@ object SelfTest {
             SaleCalendar.events(2099).forEach { SaleHeadsUp.forget(ctx, it.key) }   // repeatable: start from "never sent"
             val before = nm.activeNotifications.size
             SaleHeadsUp.pingCalendar(ctx, listOf(al), day)
+            // Android posts notifications a moment after notify() returns: count once it has
+            var waited = 0
+            while (nm.activeNotifications.size == before && waited < 5_000) { kotlinx.coroutines.delay(100); waited += 100 }
             val after1 = nm.activeNotifications.size
             SaleHeadsUp.pingCalendar(ctx, listOf(al), day)
+            kotlinx.coroutines.delay(1_000)
             val after2 = nm.activeNotifications.size
             val mine = nm.activeNotifications.filter { it.id in 70_000..70_000 + 0xFFFF }
             mine.forEach { nm.cancel(it.id) }

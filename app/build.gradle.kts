@@ -19,8 +19,8 @@ android {
         applicationId = "com.dealhunter.app"
         minSdk = 26
         targetSdk = 34
-        versionCode = 30
-        versionName = "2.6.0"
+        versionCode = 31
+        versionName = "2.6.1"
     }
 
     signingConfigs {

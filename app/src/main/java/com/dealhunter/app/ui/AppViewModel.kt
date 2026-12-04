@@ -224,6 +224,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val searchPrefs get() = a.getSharedPreferences("search", android.content.Context.MODE_PRIVATE)
     val recentSearches = MutableStateFlow(searchPrefs.getString("recent", "").orEmpty().split('\n').filter { it.isNotBlank() })
     /** Runs a search; filters typed into the words ("under $300", "refurbished") become filter chips the user can change. */
+    /** Newly saved API keys are tried straight away, so a typo shows now instead of as a silent gap in the next check. */
+    fun checkKeys(store: String, values: Map<String, String>) {
+        com.dealhunter.app.net.ApiKeys.forget(store)
+        if (store != "ebay") return
+        val id = values["app_id"].orEmpty(); val secret = values["cert_id"].orEmpty()
+        if (id.isBlank() || secret.isBlank()) return
+        viewModelScope.launch {
+            try {
+                com.dealhunter.app.net.EbayProvider(id, secret).verify()
+                message.tryEmit("eBay accepted your keys")
+            } catch (e: kotlinx.coroutines.CancellationException) { throw e
+            } catch (e: Exception) {
+                message.tryEmit(if (com.dealhunter.app.net.ApiKeys.accepted.value["ebay"] == false) "eBay rejected those keys - check the App ID and Cert ID" else "Couldn't reach eBay to test the keys")
+            }
+        }
+    }
+
     fun runSearch(text: String, force: Boolean = false) {
         val t = text.trim()
         if (t.isEmpty()) return

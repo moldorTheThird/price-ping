@@ -121,7 +121,7 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onPage:
             HubRow(Icons.Rounded.Storage, "Data & setup", "Storage, self-test, clear history") { onPage(SettingsPage.DATA) }
         }
         Text(
-            "Price Ping 2.6.0" + if (com.dealhunter.app.net.Dev.enabled) "  (developer mode)" else "",
+            "Price Ping 2.6.1" + if (com.dealhunter.app.net.Dev.enabled) "  (developer mode)" else "",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp).clickable {
                 verTaps++

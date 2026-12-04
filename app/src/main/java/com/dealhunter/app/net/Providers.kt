@@ -136,17 +136,29 @@ class DemoProvider : Provider {
     }
 }
 
+/** Whether a store's API has accepted the saved keys since the app started (null = not tried yet). */
+object ApiKeys {
+    val accepted = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Boolean>>(emptyMap())
+    fun set(store: String, ok: Boolean) { accepted.value = accepted.value + (store to ok) }
+    fun forget(store: String) { accepted.value = accepted.value - store }
+}
+
 // ───────────────────────────── eBay ─────────────────────────────
 
 class EbayProvider(private val appId: String, private val certId: String) : Provider {
     companion object {
         @Volatile private var token: String? = null
         @Volatile private var tokenExp = 0L
+        @Volatile private var tokenFor = ""      // a token belongs to the keys it was issued for
     }
 
+    /** Signs in with these keys now, ignoring any earlier token. Throws with the reason when eBay won't accept them. */
+    suspend fun verify() { tokenExp = 0L; accessToken() }
+
     private suspend fun accessToken(): String {
+        val keys = "$appId:$certId"
         val t = token
-        if (t != null && System.currentTimeMillis() < tokenExp) return t
+        if (t != null && tokenFor == keys && System.currentTimeMillis() < tokenExp) return t
         val basic = Base64.encodeToString("$appId:$certId".toByteArray(), Base64.NO_WRAP)
         val body = FormBody.Builder()
             .add("grant_type", "client_credentials")
@@ -154,10 +166,14 @@ class EbayProvider(private val appId: String, private val certId: String) : Prov
         val req = Request.Builder().url("https://api.ebay.com/identity/v1/oauth2/token")
             .header("Authorization", "Basic $basic").post(body).build()
         val json = try { JSONObject(Http.get(req)) } catch (e: ProviderException) {
+            // only eBay saying no counts against the keys: a busy or broken server says nothing about them
+            if (e.message in listOf("HTTP 400", "HTTP 401", "HTTP 403")) ApiKeys.set("ebay", false)
             throw ProviderException("eBay auth failed (${e.message}) - check App ID / Cert ID")
         }
         val tok = json.getString("access_token")
+        ApiKeys.set("ebay", true)
         token = tok
+        tokenFor = keys
         tokenExp = System.currentTimeMillis() + (json.optLong("expires_in", 7200) - 120) * 1000
         return tok
     }
@@ -180,10 +196,13 @@ class EbayProvider(private val appId: String, private val certId: String) : Prov
 
     /** [floor] != null: sorted by price (lowest first), price at least [floor]; [offset] pages through the results. */
     private suspend fun call(q: SearchQuery, floor: Double?, offset: Int): List<RawListing> {
-        val filters = mutableListOf("priceCurrency:USD", "buyingOptions:{FIXED_PRICE}")
+        val filters = mutableListOf("buyingOptions:{FIXED_PRICE}")
         val lo = listOfNotNull(q.minPrice, floor).maxOrNull()
-        if (lo != null || q.maxPrice != null)
+        // eBay only accepts a currency next to a price range (and warns otherwise); the marketplace header already means US dollars
+        if (lo != null || q.maxPrice != null) {
             filters += "price:[${lo?.toInt() ?: ""}..${q.maxPrice?.toInt() ?: ""}]"
+            filters += "priceCurrency:USD"
+        }
         when (q.condition) { "NEW" -> filters += "conditions:{NEW}"; "USED" -> filters += "conditions:{USED}" }
         val url = "https://api.ebay.com/buy/browse/v1/item_summary/search?q=${enc(q.text)}&limit=${q.limit}" +
             (if (floor != null) "&sort=price" else "") + (if (offset > 0) "&offset=$offset" else "") + "&filter=${enc(filters.joinToString(","))}"

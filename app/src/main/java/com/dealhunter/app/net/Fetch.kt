@@ -27,8 +27,16 @@ object Dev {
         set(v) { p().edit().putBoolean("on", v).apply() }
     fun dir(name: String): java.io.File = java.io.File(Ctx.app.getExternalFilesDir(null), name).apply { mkdirs() }
     fun slug(s: String) = s.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-').take(40)
+    /** Pages that name people (reviewers on review and product pages, sellers on eBay) are never saved to disk. */
+    fun holdsPeople(host: String, kind: String) = kind == "reviews" || kind == "product" || host.lowercase().contains("ebay.")
+    /** Captures made before that rule. */
+    fun removePeopleCaptures() {
+        java.io.File(Ctx.app.getExternalFilesDir(null), "snapshots").listFiles()
+            ?.filter { f -> val p = f.name.removeSuffix(".html").split("__"); holdsPeople(p.first(), p.last()) || p.last() == "reviews" }
+            ?.forEach { it.delete() }
+    }
     fun snapshot(host: String, query: String, kind: String, html: String) {
-        if (!enabled) return
+        if (!enabled || holdsPeople(host, kind)) return
         runCatching { java.io.File(dir("snapshots"), "${host}__${slug(query)}__$kind.html").writeText(html) }
     }
 }

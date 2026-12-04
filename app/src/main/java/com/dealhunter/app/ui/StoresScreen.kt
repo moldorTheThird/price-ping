@@ -38,6 +38,7 @@ fun verifyUrl(template: String, alerts: List<AlertEntity>): String {
 @Composable
 fun StoresScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onSite: (Long) -> Unit, onVerify: (String, String) -> Unit) {
     val blocked by vm.blocked.collectAsState()
+    val keyState by com.dealhunter.app.net.ApiKeys.accepted.collectAsState()
     val alertList by vm.alerts.collectAsState()
     LaunchedEffect(Unit) { vm.refreshBlocked() }
     val sites by vm.sites.collectAsState()
@@ -78,12 +79,16 @@ fun StoresScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onSite: (
                                     r.id == "feeds" -> "Public deal feeds - no setup"
                                     viaGoogle -> "Using Google price lookup"
                                     r.kind == Kind.WEB || r.searchUrl != null && !apiOn -> "Web page reader (+ Google lookup if set up)"
-                                    apiOn && ready -> "Official API connected"
+                                    apiOn && ready -> when (keyState[r.id]) {
+                                        true -> "Official API connected"
+                                        false -> "${r.name} rejected these keys - tap, then Edit keys"
+                                        null -> "Official API on - keys saved, not tried yet"
+                                    }
                                     apiOn -> "API key needed"
                                     else -> "Not available"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
-                                color = if (apiOn && !ready) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                color = if (apiOn && (!ready || keyState[r.id] == false)) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurfaceVariant,
                             )
                         }
                         Switch(on, modifier = Modifier.semantics { contentDescription = "Check ${r.name}" }, onCheckedChange = { c -> vm.updateSettings { it.copy(disabledRetailers = if (c) it.disabledRetailers - r.id else it.disabledRetailers + r.id) } })
@@ -173,6 +178,7 @@ fun StoresScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onSite: (
     credFor?.let { r -> CredsDialog(r, s, onDismiss = { credFor = null }) { values ->
         if (r.id == "google") com.dealhunter.app.net.Cooldown.clear("google")
         vm.updateSettings { st -> st.copy(creds = st.creds.filterKeys { !it.startsWith("cred_${r.id}_") } + values.mapKeys { "cred_${r.id}_${it.key}" }) }
+        vm.checkKeys(r.id, values)
         credFor = null
     } }
 }

@@ -164,6 +164,24 @@ object ReviewAnalysis {
     private fun day(ms: Long): String = java.text.SimpleDateFormat("MMM d", java.util.Locale.US).apply { timeZone = java.util.TimeZone.getTimeZone("UTC") }.format(java.util.Date(ms))
     private fun of(n: Int, total: Int) = if (n == total) "All $total" else "$n of $total"
 
+    private const val SAME_AUTHOR_DETAIL = "One reviewer name appears on more than one review of this one product."
+
+    /** A report saved by an earlier version, with the names taken out (the reviewers' names are not known any more, except where it quoted them). */
+    fun anonymized(r: ReviewReport): ReviewReport {
+        val quoted = r.signals.filter { it.id == "same-author" }.flatMap { s -> Regex("\"([^\"]+)\"").findAll(s.detail).map { it.groupValues[1] }.toList() }
+        val scrub = Anonymize.Scrubber(quoted)
+        return r.copy(
+            signals = r.signals.map { s -> s.copy(detail = when (s.id) {
+                "same-author" -> SAME_AUTHOR_DETAIL
+                // these quoted words in lower case with the punctuation gone, where a name can't be told apart: the quote goes
+                "template" -> s.detail.replaceFirst(Regex("phrase \"[^\"]*\""), "six-word phrase")
+                "openers" -> s.detail.replaceFirst(Regex("open with \"[^\"]*\""), "open with the same words")
+                else -> scrub(s.detail)
+            }, examples = s.examples.map { scrub(it) }) },
+            flagged = r.flagged.map { it.copy(excerpt = scrub(it.excerpt)) },
+        )
+    }
+
     /** How many flagged reviews a report keeps (the screen shows the first few and offers the rest). */
     const val MAX_FLAGGED = 25
 
@@ -192,6 +210,9 @@ object ReviewAnalysis {
         // the stores' own labels ("[This review was collected as part of a promotion.]") are not the reviewer's words:
         // they are read for the reward check, then removed so they don't look like a shared script
         val texts = shown.map { labelRx.replace(it, " ").replace(Regex("""\s+"""), " ").trim() }
+        // what a report quotes: the same reviews with the names taken out (the checks themselves still read the originals)
+        val scrub = Anonymize.Scrubber(d.reviews.map { it.author })
+        val safe = texts.map { scrub(it) }
         val signals = ArrayList<Signal>()
         val passed = ArrayList<String>()
         val notes = ArrayList(d.notes)
@@ -209,7 +230,7 @@ object ReviewAnalysis {
             signals += Signal("incentive", "Reviews written for a reward",
                 "${of(inc, n)} reviews checked (${pct(share)}) were written in exchange for a free product, discount, prize or promotion - the store labels them or the review says so. These are allowed, but studies find they rate products higher than ordinary buyers do.",
                 impact, "${pct(share)} of the reviews were written for a reward",
-                revs.indices.filter { incentive[it] }.take(3).map { "\"${excerpt(texts[it])}\"" })
+                revs.indices.filter { incentive[it] }.take(3).map { "\"${excerpt(safe[it])}\"" })
             revs.indices.filter { incentive[it] }.forEach { weight[it] *= 0.4; why[it] += "written for a reward" }
         } else if (n >= 5) passed += "No reviews say they were written for a free product or promotion"
 
@@ -227,6 +248,9 @@ object ReviewAnalysis {
 
         // --- 3. copy-paste and template reviews
         val wordsOf = texts.map { TextCues.words(it) }
+        // a phrase may only be quoted if it is also there once the names are out
+        val safeWords by lazy { safe.map { " " + TextCues.words(it).joinToString(" ") + " " } }
+        fun quotable(phrase: String, idx: Collection<Int>) = idx.all { safeWords[it].contains(" $phrase ") }
         val sh = wordsOf.map { shingles(it) }
         val parent = IntArray(n) { it }
         fun find(x: Int): Int { var a = x; while (parent[a] != a) a = parent[a]; return a }
@@ -241,7 +265,7 @@ object ReviewAnalysis {
             signals += Signal("duplicates", "Copy-paste reviews",
                 "$members reviews repeat each other's wording almost word for word${if (groups.size > 1) " (${groups.size} groups)" else ""}. Real buyers rarely write the same review twice; review farms and bots do.",
                 -min(25, 8 * groups.size + 2 * (members - 2 * groups.size)), "$members reviews are near copies of each other",
-                groups.take(2).flatMap { g -> g.take(2).map { "\"${excerpt(texts[it], 110)}\"" } })
+                groups.take(2).flatMap { g -> g.take(2).map { "\"${excerpt(safe[it], 110)}\"" } })
             groups.flatten().forEach { weight[it] *= 0.25; why[it] += "near copy of another review" }
         }
         // the same unusual 6-word phrase in 3+ otherwise different reviews (a script handed to reviewers)
@@ -260,7 +284,7 @@ object ReviewAnalysis {
         if (shared.isNotEmpty()) {
             val who = shared.flatMap { it.value }.toSet()
             signals += Signal("template", "Scripted wording",
-                "The same phrase \"${shared.first().key}\" appears in ${shared.first().value.size} different reviews${if (shared.size > 1) " (and ${shared.size - 1} more shared phrases)" else ""}. Shared scripts are a sign of organised reviewing.",
+                "The same ${if (quotable(shared.first().key, shared.first().value)) "phrase \"${shared.first().key}\"" else "six-word phrase"} appears in ${shared.first().value.size} different reviews${if (shared.size > 1) " (and ${shared.size - 1} more shared phrases)" else ""}. Shared scripts are a sign of organised reviewing.",
                 -min(12, 6 * shared.size.coerceAtMost(2)), "several reviews share a scripted phrase")
             who.forEach { weight[it] *= 0.6; why[it] += "shares a scripted phrase" }
         }
@@ -293,7 +317,7 @@ object ReviewAnalysis {
             signals += Signal("mismatch", "Stars don't match the words",
                 "${mism.size} reviews say the opposite of their star rating (for example 5 stars with a complaint). This happens with careless bots and with people paid to leave a star rating.",
                 -min(10, 4 * mism.size), "${mism.size} reviews' words contradict their stars",
-                mism.take(2).map { "${revs[it].rating}★: \"${excerpt(texts[it], 110)}\"" })
+                mism.take(2).map { "${revs[it].rating}★: \"${excerpt(safe[it], 110)}\"" })
             mism.forEach { why[it] += "words contradict the stars" }
         }
 
@@ -350,7 +374,7 @@ object ReviewAnalysis {
                 (revs[i].date != null && revs[j].date != null && abs(revs[i].date!! - revs[j].date!!) <= 7 * DAY) || jaccard(sh[i], sh[j]) >= 0.3) } })
         }.mapKeys { it.key!! }
         if (repeated.isNotEmpty()) signals += Signal("same-author", "Same reviewer, several reviews",
-            "The name${if (repeated.size > 1) "s" else ""} ${repeated.keys.take(3).joinToString { "\"$it\"" }} appear${if (repeated.size == 1) "s" else ""} on more than one review of this one product.",
+            SAME_AUTHOR_DETAIL,
             -min(12, 6 * repeated.size), "a reviewer name repeats")
 
         // --- 10. reviews about a different product (merged listing / hijacked reviews)
@@ -406,7 +430,7 @@ object ReviewAnalysis {
             signals += Signal("solicited", "Reviews mention being paid or asked",
                 "${of(solicited.size, n)} review${if (solicited.size == 1) "" else "s"} mention a refund, gift card or payment tied to the review, a seller reaching out, or being asked to write or change it. That is how review farms and rebate schemes work (the FTC bans paying for positive reviews).",
                 -min(14, 4 + 3 * solicited.size), "${solicited.size} review${if (solicited.size == 1) "" else "s"} mention being paid or asked",
-                solicited.take(2).map { "\"${excerpt(texts[it], 110)}\"" })
+                solicited.take(2).map { "\"${excerpt(safe[it], 110)}\"" })
             solicited.forEach { weight[it] *= 0.5; why[it] += "mentions a refund, payment or being asked" }
         }
 
@@ -415,7 +439,7 @@ object ReviewAnalysis {
             val openers = (0 until n).filter { wordsOf[it].size >= 8 }.groupBy { wordsOf[it].take(4).joinToString(" ") }
             openers.maxByOrNull { it.value.size }?.takeIf { it.value.size >= 4 && it.value.size >= 0.2 * n }?.let { (op, idx) ->
                 signals += Signal("openers", "Reviews start the same way",
-                    "${idx.size} of $n reviews open with \"${op}...\". Different people rarely start the same way; batches written from one script or prompt do.",
+                    "${idx.size} of $n reviews open with ${if (quotable(op, idx)) "\"$op...\"" else "the same words"}. Different people rarely start the same way; batches written from one script or prompt do.",
                     -min(10, 3 + idx.size), "${idx.size} reviews open with the same words")
                 idx.forEach { weight[it] *= 0.7; why[it] += "same opening as other reviews" }
             }
@@ -444,7 +468,7 @@ object ReviewAnalysis {
                 signals += Signal("reused", "Same review on another product",
                     "${again.size} review${if (again.size == 1) "" else "s"} here ${if (again.size == 1) "repeats" else "repeat"}, word for word, a review you checked on a different product. People do not write one review for two things; review sellers and bots reuse text.",
                     -min(20, 5 + 5 * again.size), "${again.size} review${if (again.size == 1) " was" else "s were"} also on another product",
-                    again.take(2).map { "\"${excerpt(texts[it], 110)}\"" })
+                    again.take(2).map { "\"${excerpt(safe[it], 110)}\"" })
                 again.forEach { weight[it] *= 0.3; why[it] += "also posted on another product" }
             }
         }
@@ -495,7 +519,7 @@ object ReviewAnalysis {
         val rewardOnly = (0 until n).filter { why[it].toList() == listOf("written for a reward") }.drop(3).toSet()
         val flagged = (0 until n).filter { why[it].isNotEmpty() && it !in rewardOnly }
             .sortedWith(compareByDescending<Int> { why[it].size }.thenBy { weight[it] })
-            .take(MAX_FLAGGED).map { Flagged(excerpt(texts[it], 220), revs[it].rating, why[it].toList()) }
+            .take(MAX_FLAGGED).map { Flagged(excerpt(safe[it], 220), revs[it].rating, why[it].toList()) }
 
         if (d.count != null && d.count < 10) notes += "Only ${d.count} review${if (d.count == 1) "" else "s"} in total, so any judgement is tentative."
         if (n == 0 && (d.count ?: 0) > 0) notes += "The store page showed the rating but none of the review texts."
@@ -526,7 +550,7 @@ object ReviewAnalysis {
         return ReviewReport(
             trust = trust, grade = grade, confidence = confidence, verdict = verdictOf(grade), summary = summary,
             storeRating = avg?.let { (it * 10).roundToInt() / 10.0 }, adjustedRating = adjusted, ratingCount = d.count ?: st?.sum(), analysed = n, stars = d.stars,
-            signals = signals.sortedBy { it.impact }, passed = passed.distinct(), flagged = flagged, aspects = d.aspects, sample = d.sample,
+            signals = signals.sortedBy { it.impact }.map { it.copy(detail = scrub(it.detail)) }, passed = passed.distinct(), flagged = flagged, aspects = d.aspects, sample = d.sample,
             store = d.store, title = d.productTitle, url = d.url, notes = notes, at = now,
         )
     }

@@ -198,7 +198,7 @@ private fun Results(
                     if (st.running) {
                         val frac by androidx.compose.animation.core.animateFloatAsState(if (total == 0) 0f else st.done.toFloat() / total, tween(Motion.ms(400)), label = "progress")
                         LinearProgressIndicator(progress = { frac }, modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(3.dp)))
-                        Text("Still waiting for " + st.stores.filter { it.waiting }.take(4).joinToString { it.name } + (if (st.stores.count { it.waiting } > 4) " and more" else ""),
+                        Text(if (st.stores.none { it.waiting }) "Finishing up..." else "Still waiting for " + st.stores.filter { it.waiting }.take(4).joinToString { it.name } + (if (st.stores.count { it.waiting } > 4) " and more" else ""),
                             style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     } else if (st.error == null) Text("Searched ${ago(st.at)} - " + (if (sort == DealSearch.Sort.BEST) "best deals first" else "sorted by ${sort.label.lowercase()}") + ". Tap a deal for its live price, history and review check.",
                         style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
