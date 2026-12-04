@@ -137,7 +137,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** The end of the Discover feed was reached: read the next page of deals. */
     fun loadMoreDiscover() = viewModelScope.launch { runCatching { com.dealhunter.app.engine.DiscoverEngine.loadMore(a) } }
 
-    /** Refresh picks now (pull-to-refresh, after editing interests). Never pings: the user is looking at the screen. */
+    val discoverPassed = com.dealhunter.app.engine.DiscoverEngine.passed
+    /** Pick ids that have been on screen since the last pull. */
+    private val onScreen = HashSet<Long>()
+    fun sawPicks(ids: Collection<Long>) { onScreen += ids }
+
+    /** The user pulled down: what they have looked at makes way for deals they haven't. [headline]: the Top picks row. */
+    suspend fun pullDiscover(headline: List<DiscoverEntity>): com.dealhunter.app.engine.DiscoverEngine.Result {
+        val ids = onScreen + headline.map { it.id }
+        val looked = discover.value.filter { it.id in ids }
+        val r = com.dealhunter.app.engine.DiscoverEngine.refresh(a, notify = false, pulled = looked)
+        discoverError.value = r.error
+        if (r.error == null || r.picks > 0) {
+            onScreen.clear()
+            if (r.unseenGood == 0) message.tryEmit("No new great deals right now - try again a little later")
+        }
+        return r
+    }
+
+    /** Refresh picks now (after editing interests, or on opening the tab). Never pings: the user is looking at the screen. */
     suspend fun refreshDiscoverNow(): com.dealhunter.app.engine.DiscoverEngine.Result {
         val r = com.dealhunter.app.engine.DiscoverEngine.refresh(a, notify = false)
         discoverError.value = r.error

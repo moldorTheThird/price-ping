@@ -383,11 +383,13 @@ object FeedCache {
         java.net.InetAddress.getAllByName(java.net.URI(url).host).all { it.isLoopbackAddress || it.isAnyLocalAddress }
     }.getOrDefault(false)
 
-    suspend fun get(feed: DealFeeds.Feed): String? {
+    /** [asked]: the user pulled to refresh, so a copy a few minutes old is checked with the site again (a conditional request). */
+    suspend fun get(feed: DealFeeds.Feed, asked: Boolean = false): String? {
         val url = feed.url
         val e = synchronized(entries) { entries[url] }
         val now = System.currentTimeMillis()
-        if (e != null && now - e.at < feed.ttlMin * 60_000L) return e.body
+        val keepMin = if (asked) maxOf(2, feed.ttlMin / 10) else feed.ttlMin
+        if (e != null && now - e.at < keepMin * 60_000L) return e.body
         // A site that said "slow down" (HTTP 429/503) is left alone for 30 minutes; the last copy is used meanwhile.
         if ((synchronized(blockedUntil) { blockedUntil[url] } ?: 0L) > now) return e?.body
         // An ad blocker (hosts file or DNS) answers with the phone's own address. That is the user's choice: skip the feed quietly.

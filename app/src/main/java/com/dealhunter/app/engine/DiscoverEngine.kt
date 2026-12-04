@@ -20,7 +20,8 @@ import kotlinx.coroutines.withContext
  * (opened, saved, hidden) as a per-interest "affinity" that nudges future ranking. No keys, no accounts, no bot checks.
  */
 object DiscoverEngine {
-    data class Result(val picks: Int, val fresh: Int, val notified: Int, val error: String?)
+    /** [unseenGood]: after a pull, how many good picks the user has not looked at yet. */
+    data class Result(val picks: Int, val fresh: Int, val notified: Int, val error: String?, val unseenGood: Int = 0)
 
     val running = MutableStateFlow(false)
     /** "Keep scrolling": a deeper page is being read / there are deeper pages left until the next refresh. */
@@ -30,6 +31,21 @@ object DiscoverEngine {
     private var lastDealNewsAt = 0L
 
     private fun sp(ctx: Context) = ctx.getSharedPreferences("discover", Context.MODE_PRIVATE)
+
+    // ---- what the user has already looked at: only a pull adds to it, so the list never reshuffles under their thumb ----
+    private fun shownFile(ctx: Context) = java.io.File(ctx.filesDir, "discover_looked.tsv")
+    private val passedFlow = MutableStateFlow(DiscoverFresh.Passed(emptyList()))
+    val passed: kotlinx.coroutines.flow.StateFlow<DiscoverFresh.Passed> = passedFlow
+    private fun readShown(ctx: Context) = runCatching { shownFile(ctx).takeIf { it.exists() }?.let { DiscoverFresh.decode(it.readText()) } }.getOrNull().orEmpty()
+
+    fun loadPassed(ctx: Context) { passedFlow.value = DiscoverFresh.Passed(DiscoverFresh.add(readShown(ctx), emptyList(), System.currentTimeMillis())) }
+
+    /** The picks that were on screen when the user pulled down. */
+    private fun pass(ctx: Context, looked: List<DiscoverEntity>, now: Long) {
+        val all = DiscoverFresh.add(readShown(ctx), looked.map { DiscoverFresh.Shown(it.itemKey, now, it.price, it.store, it.title) }, now)
+        runCatching { shownFile(ctx).writeText(DiscoverFresh.encode(all)) }
+        passedFlow.value = DiscoverFresh.Passed(all)
+    }
 
     fun lastRefresh(ctx: Context): Long = sp(ctx).getLong("last", 0L)
 
@@ -44,7 +60,7 @@ object DiscoverEngine {
     }
 
     /** "Delete my preferences": forget what was learned and when Discover last ran. */
-    fun forget(ctx: Context) { sp(ctx).edit().clear().apply() }
+    fun forget(ctx: Context) { sp(ctx).edit().clear().apply(); shownFile(ctx).delete(); passedFlow.value = DiscoverFresh.Passed(emptyList()) }
 
     /** The user's preferences for ranking, with the learned profile when Personalized Discover is on. */
     private suspend fun prefsFor(app: DealHunterApp, s: com.dealhunter.app.data.AppSettings) =
@@ -119,12 +135,21 @@ object DiscoverEngine {
         } finally { loadingMore.value = false }
     }
 
-    suspend fun refresh(app: DealHunterApp, notify: Boolean): Result = lock.withLock {
+    /** [pulled]: the picks on screen when the user pulled to refresh (null for any other refresh): they make way for new ones. */
+    suspend fun refresh(app: DealHunterApp, notify: Boolean, pulled: List<DiscoverEntity>? = null): Result = lock.withLock {
         running.value = true
-        try { withContext(Dispatchers.IO) { doRefresh(app, notify) } } finally { running.value = false }
+        try { withContext(Dispatchers.IO) { doRefresh(app, notify, pulled) } } finally { running.value = false }
     }
 
-    private suspend fun doRefresh(app: DealHunterApp, notify: Boolean): Result {
+    /** DealNews asks for a pause between requests. */
+    private suspend fun pace(f: DealFeeds.Feed) {
+        if (!f.id.startsWith("dealnews")) return
+        val wait = 2_500 - (System.currentTimeMillis() - lastDealNewsAt)
+        if (wait > 0) kotlinx.coroutines.delay(wait)
+        lastDealNewsAt = System.currentTimeMillis()
+    }
+
+    private suspend fun doRefresh(app: DealHunterApp, notify: Boolean, pulled: List<DiscoverEntity>?): Result {
         val s = app.settings.current()
         val now = System.currentTimeMillis()
         val dao = app.db.discover()
@@ -133,10 +158,11 @@ object DiscoverEngine {
         val okFeeds = HashSet<String>()
         var lastErr: String? = null
         var failed = 0
-        // one feed at a time (the sites ask for a pause between requests); cached copies are reused for 10-30 minutes
+        // one feed at a time (the sites ask for a pause between requests); cached copies are reused for 10-30 minutes, less on a pull
         for (f in Discover.feedsFor(prefs)) {
             try {
-                val xml = FeedCache.get(f) ?: continue
+                if (pulled != null) pace(f)
+                val xml = FeedCache.get(f, asked = pulled != null) ?: continue
                 posts += DealFeeds.parsePosts(xml, f, now)
                 FeedCache.noteUpcoming(DealFeeds.parseUpcoming(xml, f, now))
                 okFeeds += f.name
@@ -148,7 +174,28 @@ object DiscoverEngine {
         val caps = DataManager.caps(app)
         val hadAny = dao.count() > 0
         val before = dao.all()
-        val picks = Discover.rank(posts, prefs, dao.hiddenKeys().toSet(), now, hiddenRefs(before)).take(minOf(caps.discoverMax, 150))
+        val hiddenKeys = dao.hiddenKeys().toSet()
+        val hidden = hiddenRefs(before)
+        var ranked = Discover.rank(posts, prefs, hiddenKeys, now, hidden)
+        if (pulled != null) pass(app, pulled, now)
+        val seen = passedFlow.value
+        fun looked(p: Discover.Pick) = seen.has(p.key, p.post.listing.title, p.post.listing.seller, p.post.listing.price)
+        fun unseenGood() = ranked.count { it.score >= DiscoverFresh.GOOD && !looked(it) }
+        // not enough good ones the user hasn't looked at: read further pages until there are
+        var pages = 0
+        while (pulled != null && pages < DiscoverFresh.MAX_PAGES && pages < DealFeeds.more.size && unseenGood() < DiscoverFresh.WANTED) {
+            val f = DealFeeds.more[pages++]
+            try {
+                pace(f)
+                val xml = FeedCache.get(f, asked = true) ?: continue
+                posts += DealFeeds.parsePosts(xml, f, now)
+                okFeeds += f.name
+                ranked = Discover.rank(posts, prefs, hiddenKeys, now, hidden)
+            } catch (e: CancellationException) { throw e
+            } catch (e: Exception) { /* one page less */ }
+        }
+        // when there are more than are kept, the ones not looked at are kept first
+        val picks = ranked.sortedBy { if (looked(it)) 1 else 0 }.take(minOf(caps.discoverMax, 150))
         val fresh = ArrayList<DiscoverEntity>()
         val keys = HashSet<String>()
         val have = known(before)
@@ -182,10 +229,11 @@ object DiscoverEngine {
             }
         }
         // a fresh feed starts the "keep scrolling" pages from the top again
-        sp(app).edit().putLong("last", now).putInt("more_next", 0).apply()
+        sp(app).edit().putLong("last", now).putInt("more_next", pages).apply()
         moreLeft.value = true
-        android.util.Log.i("Discover", "posts=${posts.size} feeds=${okFeeds.size} picks=${picks.size} new=${fresh.size} pinged=$sent")
+        val unseen = picks.count { it.score >= DiscoverFresh.GOOD && !looked(it) }
+        android.util.Log.i("Discover", "posts=${posts.size} feeds=${okFeeds.size} picks=${picks.size} new=${fresh.size} pinged=$sent pulled=${pulled?.size ?: -1} extraPages=$pages unseenGood=$unseen")
         // one quiet feed among several is not worth a warning on the screen
-        return Result(picks.size, fresh.size, sent, if (failed >= 2) "Some deal feeds didn't answer (including $lastErr)" else null)
+        return Result(picks.size, fresh.size, sent, if (failed >= 2) "Some deal feeds didn't answer (including $lastErr)" else null, unseen)
     }
 }

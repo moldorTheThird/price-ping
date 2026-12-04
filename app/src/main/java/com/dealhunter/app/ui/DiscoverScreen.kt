@@ -41,6 +41,7 @@ import com.dealhunter.app.data.AppSettings
 import com.dealhunter.app.data.DiscoverEntity
 import com.dealhunter.app.data.ListingEntity
 import com.dealhunter.app.engine.Discover
+import com.dealhunter.app.engine.DiscoverFresh
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -91,44 +92,67 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
     val tailored = s.hasDiscoverPrefs || s.personalized
 
     val pull = rememberPullToRefreshState()
-    if (pull.isRefreshing) LaunchedEffect(true) {
-        h.tick()
-        val r = vm.refreshDiscoverNow()
-        pull.endRefresh()
-        if (r.error == null) h.confirm()
-    }
+    val passed by vm.discoverPassed.collectAsState()
+    val context = LocalContext.current
+    LaunchedEffect(Unit) { com.dealhunter.app.engine.DiscoverEngine.loadPassed(context) }
+    val feedList = androidx.compose.foundation.lazy.rememberLazyListState()
+    val topRow = androidx.compose.foundation.lazy.rememberLazyListState()
+    var headline by remember { mutableStateOf(emptyList<DiscoverEntity>()) }
     val needsSetup = !s.hasDiscoverPrefs && !s.discoverSetupDone && !s.personalized
     val loadingMore by vm.discoverLoadingMore.collectAsState()
     val moreLeft by vm.discoverMoreLeft.collectAsState()
-    val visible = remember(picks, filter) {
+    val visible = remember(picks, filter, passed) {
         val now = System.currentTimeMillis()
         val refreshedAt = vm.discoverLast()
+        // after a pull, what was already looked at moves down; the sort is stable, so each view keeps its own order otherwise
+        fun tier(d: DiscoverEntity) = DiscoverFresh.tier(passed.has(d.itemKey, d.title, d.store, d.price), passed.isEmpty, d.score, d.firstSeen == refreshedAt)
+        fun looked(d: DiscoverEntity) = passed.has(d.itemKey, d.title, d.store, d.price)
         when (filter) {
             SAVED -> picks.filter { it.saved }
-            TRENDING -> picks.sortedByDescending { hotness(it, now) }
+            TRENDING -> picks.sortedByDescending { hotness(it, now) }.sortedBy { looked(it) }
             NEWEST -> picks.sortedByDescending { it.postedAt }
-            DISCOUNT -> picks.filter { (it.discountPct ?: 0) >= 5 }.sortedByDescending { it.discountPct } + picks.filter { (it.discountPct ?: 0) < 5 }.sortedByDescending { it.score }
-            CODES -> picks.filter { it.couponList.isNotEmpty() || it.clipCoupon != null || "needs-coupon" in it.flags }.sortedByDescending { it.score }
+            DISCOUNT -> (picks.filter { (it.discountPct ?: 0) >= 5 }.sortedByDescending { it.discountPct } + picks.filter { (it.discountPct ?: 0) < 5 }.sortedByDescending { it.score }).sortedBy { looked(it) }
+            CODES -> picks.filter { it.couponList.isNotEmpty() || it.clipCoupon != null || "needs-coupon" in it.flags }.sortedByDescending { it.score }.sortedBy { looked(it) }
             // best first; picks read while scrolling ("keep scrolling" pages) come after the ones from the last refresh, so the list only grows at the end
-            null -> picks.sortedWith(compareBy<DiscoverEntity> { if (it.firstSeen > refreshedAt) 1 else 0 }.thenByDescending { it.score })
-            else -> picks.filter { it.interest == filter }
+            null -> picks.sortedWith(compareBy<DiscoverEntity> { if (it.firstSeen > refreshedAt) 1 else 0 }.thenBy { tier(it) }.thenByDescending { it.score })
+            else -> picks.filter { it.interest == filter }.sortedBy { tier(it) }
         }
     }
     // the carousel: the best picks that match the user (only in "For you" and interest views; the other views are plain ranked lists)
     val top = remember(visible, filter) {
         if (filter == SAVED || filter == TRENDING || filter == NEWEST || filter == DISCOUNT || filter == CODES) emptyList()
         else {
-            val good = visible.filter { it.score >= 60 }
+            val allGood = visible.filter { it.score >= DiscoverFresh.GOOD }
+            // the headline row only repeats a deal already looked at when there is nothing else good
+            val good = allGood.filterNot { passed.has(it.itemKey, it.title, it.store, it.price) }.ifEmpty { allGood }
             val mine = good.filter { it.interest != null || !tailored }
             (mine.take(6) + if (mine.size < 3) (good - mine.toSet()).take(3 - mine.size) else emptyList())
         }
     }
     val rest = remember(visible, top) { visible - top.toSet() }
+    SideEffect { headline = top }
+    // a new best deal is shown, not left off to the side: the row otherwise stays on the card it was showing
+    var firstShown by rememberSaveable { mutableStateOf(-1L) }
+    LaunchedEffect(top.firstOrNull()?.id) {
+        val id = top.firstOrNull()?.id ?: return@LaunchedEffect
+        if (id != firstShown) { firstShown = id; topRow.scrollToItem(0) }
+    }
     val fromAlerts = remember(deals) { deals.filter { it.score >= 75 }.sortedByDescending { it.score }.take(3) }
     val tabs = remember(picks) { picks.mapNotNull { it.interest }.distinct().filter { it != "custom" }.mapNotNull { Discover.interest(it) } }
 
+    // remember which picks have been on screen, for the next pull
+    LaunchedEffect(feedList) {
+        snapshotFlow { feedList.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long } }.distinctUntilChanged().collect { vm.sawPicks(it) }
+    }
+    if (pull.isRefreshing) LaunchedEffect(true) {
+        h.tick()
+        val r = vm.pullDiscover(headline)
+        // show the new ones from the top (a list otherwise stays on whatever it was showing)
+        feedList.scrollToItem(0)
+        pull.endRefresh()
+        if (r.error == null) h.confirm()
+    }
     // search lives inside Discover: the feed slides away under the search field and comes back where it was
-    val feedList = androidx.compose.foundation.lazy.rememberLazyListState()
     // tapping the Discover tab while on it: out of search, else back to the top (where the search bar is)
     LaunchedEffect(Unit) {
         vm.tabReselect.collect { r -> if (r == "discover") { if (searching) searching = false else feedList.animateScrollToItem(0) } }
@@ -190,7 +214,7 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
                 if (top.isNotEmpty()) {
                     item { SectionLabel("Top picks", "the best of the best right now") }
                     item {
-                        LazyRow(contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        LazyRow(state = topRow, contentPadding = PaddingValues(horizontal = 16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(top, key = { it.id }) { d -> HeroCard(d, Modifier.animateItemPlacement()) { vm.openDiscover(d) } }
                         }
                     }
