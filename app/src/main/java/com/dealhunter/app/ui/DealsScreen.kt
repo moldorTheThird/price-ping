@@ -52,10 +52,11 @@ fun DealsScreen(vm: AppViewModel) {
     LaunchedEffect(alerts, filter) { if (filter != -1L && alerts.isNotEmpty() && (alerts.size < 2 || alerts.none { it.id == filter })) filter = -1L }
     val focusId by vm.focusId.collectAsState()
     LaunchedEffect(focusId) { if (focusId != null) filter = -1L }
-    // the order changes with new results, the sort or the filter, not when a card is found sold out while you are looking at the list
-    // (that card says so where it is, and ranks last the next time)
-    val orderKey = remember(deals) { deals.map { it.id to it.score } }
-    val order = remember(orderKey, filter, sort) {
+    // the order changes with new results, the sort, the filter and on coming back from a deal; a card found sold out while you are
+    // looking at the list says so where it is, so cards don't move under your thumb
+    val detailOpen = vm.detail.collectAsState().value != null
+    val orderKey = remember(deals) { deals.map { it.id to it.lastSeen } }
+    val order = remember(orderKey, filter, sort, detailOpen) {
         deals.filter { filter == -1L || it.alertId == filter }.let { l ->
             when (sort) {
                 Sort.SCORE -> l.sortedWith(compareByDescending<ListingEntity> { com.dealhunter.app.engine.Stock.shownScore(it.score, it.inStock) }.thenBy { it.landed })
@@ -77,7 +78,7 @@ fun DealsScreen(vm: AppViewModel) {
     LaunchedEffect(onScreenIds) {
         snapshotFlow { listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long } }
             .distinctUntilChanged()
-            .collectLatest { ids -> kotlinx.coroutines.delay(1_200); vm.checkStock(ids) }
+            .collectLatest { ids -> kotlinx.coroutines.delay(800); vm.checkStock(ids) }
     }
 
     LazyColumn(state = listState, contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -118,9 +119,10 @@ fun DealsScreen(vm: AppViewModel) {
 fun DealCard(d: ListingEntity, alertName: String?, highlight: Boolean, modifier: Modifier = Modifier, note: String? = null, onOpen: () -> Unit) {
     val bd = remember(d.breakdown) { decodeBreakdown(d.breakdown) }
     val soldOut = !d.inStock
+    val inStoreOnly = soldOut && com.dealhunter.app.engine.Stock.IN_STORE_FLAG in bd.flags
     val score = com.dealhunter.app.engine.Stock.shownScore(d.score, d.inStock)
-    // "Out of stock" is already said by the badge
-    val warning = bd.flags.firstOrNull { !it.startsWith("i:") && !(soldOut && it == "Out of stock") }
+    // what the badge already says is not repeated as a warning
+    val warning = bd.flags.firstOrNull { !it.startsWith("i:") && it != "Out of stock" && it != com.dealhunter.app.engine.Stock.IN_STORE_FLAG }
     Card(
         modifier.fillMaxWidth().pressFx(onClick = onOpen),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
@@ -129,7 +131,7 @@ fun DealCard(d: ListingEntity, alertName: String?, highlight: Boolean, modifier:
         Row(Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(84.dp).clip(RoundedCornerShape(12.dp))) {
                 NetImage(d.imageUrl, Modifier.fillMaxSize().alpha(if (soldOut) 0.35f else 1f), maxPx = 240, description = d.title)
-                if (soldOut) Text("SOLD OUT", Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(MaterialTheme.colorScheme.error).padding(vertical = 3.dp),
+                if (soldOut) Text(if (inStoreOnly) "IN STORE" else "SOLD OUT", Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(MaterialTheme.colorScheme.error).padding(vertical = 3.dp),
                     style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.onError, textAlign = TextAlign.Center, maxLines = 1)
             }
             Spacer(Modifier.width(12.dp))
@@ -147,7 +149,7 @@ fun DealCard(d: ListingEntity, alertName: String?, highlight: Boolean, modifier:
                     style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
                 )
                 note?.let { Text(it, style = MaterialTheme.typography.labelSmall, color = Color(0xFF16A34A), fontWeight = FontWeight.Medium, maxLines = 1) }
-                if (soldOut) Text("Sold out", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error, maxLines = 1)
+                if (soldOut) Text(if (inStoreOnly) "In store only - can't order" else "Sold out", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.error, maxLines = 1)
                 // high trust is the normal case and says nothing: only doubts are spelled out
                 if (d.credibility < 80) Text("Trust ${trustLabel(d.credibility)} (${d.credibility})", style = MaterialTheme.typography.labelSmall, color = trustColor(d.credibility))
                 if (bd.flags.any { it.startsWith("i:Short price history") }) Text("Little price history yet", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -156,7 +158,7 @@ fun DealCard(d: ListingEntity, alertName: String?, highlight: Boolean, modifier:
             Spacer(Modifier.width(8.dp))
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 ScoreRing(score, 46.dp, 5.dp)
-                if (roomForRingLabels()) Text(if (soldOut) "Sold out" else scoreLabel(score), style = MaterialTheme.typography.labelSmall, color = if (soldOut) MaterialTheme.colorScheme.error else scoreColor(score), maxLines = 1)
+                if (roomForRingLabels()) Text(if (inStoreOnly) "In store" else if (soldOut) "Sold out" else scoreLabel(score), style = MaterialTheme.typography.labelSmall, color = if (soldOut) MaterialTheme.colorScheme.error else scoreColor(score), maxLines = 1)
             }
         }
     }
@@ -248,7 +250,7 @@ fun DealDetail(vm: AppViewModel, d0: ListingEntity, alertName: String?, onClose:
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             val shownScore = com.dealhunter.app.engine.Stock.shownScore(d.score, d.inStock)
                             ScoreRing(shownScore, 60.dp, 6.dp)
-                            Text(if (d.inStock) scoreLabel(shownScore) else "Sold out", style = MaterialTheme.typography.labelMedium, color = if (d.inStock) scoreColor(shownScore) else MaterialTheme.colorScheme.error)
+                            Text(if (d.inStock) scoreLabel(shownScore) else if (com.dealhunter.app.engine.Stock.IN_STORE_FLAG in bd.flags) "In store only" else "Sold out", style = MaterialTheme.typography.labelMedium, color = if (d.inStock) scoreColor(shownScore) else MaterialTheme.colorScheme.error)
                         }
                     }
 
@@ -270,7 +272,7 @@ fun DealDetail(vm: AppViewModel, d0: ListingEntity, alertName: String?, onClose:
                                                 kotlin.math.abs(diff) < 0.01 -> "Same as when Price Ping found it"
                                                 diff < 0 -> "${money(-diff)} cheaper than when Price Ping found it"
                                                 else -> "${money(diff)} more than when Price Ping found it - the deal may have ended"
-                                            } + (r.snap.inStock?.let { if (it) " - in stock" else " - OUT OF STOCK" } ?: "") + " - checked ${ago(r.at)}",
+                                            } + (r.snap.inStock?.let { if (it) " - in stock" else if (com.dealhunter.app.engine.Stock.IN_STORE_FLAG in bd.flags) " - can't be ordered online" else " - OUT OF STOCK" } ?: "") + " - checked ${ago(r.at)}",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = if (diff > 0.01 || r.snap.inStock == false) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
                                         )
@@ -290,7 +292,7 @@ fun DealDetail(vm: AppViewModel, d0: ListingEntity, alertName: String?, onClose:
                     val advice = remember(hist, insight, live) {
                         hist?.let { com.dealhunter.app.engine.BuyAdvice.advise(d.title, d.landed, insight, it.first, java.time.LocalDate.now(), live?.snap?.inStock ?: d.inStock, dealScore = d.score, trust = d.credibility) }
                     }
-                    advice?.let { a ->
+                    advice?.takeIf { d.inStock || com.dealhunter.app.engine.Stock.IN_STORE_FLAG !in bd.flags }?.let { a ->
                         val watched = d.alertId > 0 || vm.watchingQuery(com.dealhunter.app.engine.Discover.watchQuery(d.title), alertsNow) != null
                         BuyAdviceCard(a, canWatch = !watched) { h.confirm(); vm.watchListing(d) }
                     }

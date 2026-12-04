@@ -331,13 +331,15 @@ object StoreParsers {
             val text = PriceText.normalize(li.text()); val lower = text.lowercase()
             val rest = PriceText.read(text)
             val open = "open box" in lower || "open-box" in lower
+            // "25+ IN STOCK at <store> - Buy In Store": on a shelf somewhere, not something you can order
+            val inStoreOnly = li.select(".stock").text().contains("buy in store", ignoreCase = true)
             out += RawListing(
                 itemId = id, title = title, price = price, listPrice = rest.listPrice?.takeIf { it > price },
-                inStock = !Regex("sold out|out of stock|not available|coming soon").containsMatchIn(lower),
+                inStock = !inStoreOnly && !Regex("sold out|out of stock|not available|coming soon").containsMatchIn(lower),
                 condition = if (open || "refurbished" in lower) "REFURB" else "NEW",
                 url = "https://www.microcenter.com" + a.attr("href").substringBefore('?').ifBlank { "/product/$id" },
                 imageUrl = li.selectFirst("img.SearchResultProductImage, img")?.let { it.absUrl("src").ifBlank { it.attr("src") } }?.ifBlank { null },
-                marketplace = false, badges = buildList { if ("in stock at" in lower || "pickup" in lower) add("store-pickup"); if ("sponsored" in lower) add("sponsored") },
+                marketplace = false, badges = buildList { if ("in stock at" in lower || "pickup" in lower) add("store-pickup"); if (inStoreOnly) add("in-store-only"); if ("sponsored" in lower) add("sponsored") },
                 blurb = text.take(320),
             )
         }

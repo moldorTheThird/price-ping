@@ -136,6 +136,7 @@ class DealChecker(
             // What each deal needs before it may speak: review-adjusted score, real evidence of a discount, no repeat, not already announced.
             class Decision(val prev: ListingEntity?, val score: Int, val breakdown: String, val rv: ReviewEntity?, val reasons: List<String>, val worthy: Boolean)
             val verdicts = HashMap<String, PriceVerify.Outcome>()
+            val unread = HashSet<String>()   // pages left for the next check: not announced until then
             suspend fun decide(e: Evaluated): Decision {
                 val prev = db.listings().find(alert.id, e.key) ?: db.listings().findByFingerprint(alert.id, e.fingerprint)
                 val rv = revByKey[e.key] ?: revByUrl[ReviewEngine.keyOf(e.raw.url)]
@@ -162,13 +163,14 @@ class DealChecker(
                     var changed = false
                     for (e in need) {
                         // the page agreed with this very price a few hours ago: no need to ask again
-                        if (PriceVerify.recentlyConfirmed(e.raw.price, truth[e.key], now)) {
+                        if (PriceVerify.recentlyConfirmed(e.raw.price, truth[e.key], now) && !Stock.due(StockMemory.get(ctx, e.key), now)) {
                             verdicts[e.key] = PriceVerify.judge(e.raw.price, e.raw.price)
                             continue
                         }
                         // some stores show a bot check after a few page reads: leave the rest of their deals unconfirmed (and labelled so)
                         if ((pagesRead[e.cand.sourceId] ?: 0) >= PriceVerify.pagesPerCheck(e.cand.sourceId)) {
                             verdicts[e.key] = PriceVerify.judge(e.raw.price, null)
+                            unread += e.key
                             continue
                         }
                         pagesRead[e.cand.sourceId] = (pagesRead[e.cand.sourceId] ?: 0) + 1
@@ -221,7 +223,9 @@ class DealChecker(
                 if (rv == null && e.raw.inStock && score >= alert.minScore - 10 && prev?.dismissed != true) autoCands += score to Triple(e.raw.url, e.key, e.raw.title)
                 // a store whose cards often disagree with its pages is only announced once its price was confirmed
                 val unproven = PriceStats.needsProof(ctx, e.cand.sourceId) && verdicts[e.key]?.kind != PriceVerify.Kind.CONFIRMED && verifyPrices && sourcesOverride == null
-                val shouldNotify = d.worthy && !unproven && notifyList.size < minOf(budget, 3)
+                // nothing is announced before its page had a chance to say it is sold out
+                val looked = !verifyPrices || sourcesOverride != null || e.cand.sourceId == "feeds" || (e.key in verdicts && e.key !in unread)
+                val shouldNotify = d.worthy && !unproven && looked && notifyList.size < minOf(budget, 3)
                 if (shouldNotify) { lastNotified = e.landed; lastNotifiedAt = now; recent += AlertGate.Recent(e.raw.title, e.landed, now) }
                 if (prev != null && prev.itemKey != e.key) db.listings().deleteKey(alert.id, prev.itemKey)   // key was upgraded to the stable form
                 val entity = ListingEntity(
@@ -251,6 +255,19 @@ class DealChecker(
             // a likely typo is only worth showing when nothing (or one thing) matched; a working search clears it
             if (anyOk) db.alerts().setHint(alert.id, result.hint.takeIf { evals.size <= 1 })
         }
+
+        // Stock for the cards you have not opened: a few store pages per check, never-read and best-scoring first, so a sold-out deal
+        // already says so (and ranks last) when you look.
+        if (verifyPrices && sourcesOverride == null) runCatching {
+            val ids = due.map { it.id }.toSet()
+            val rows = db.listings().all().filter { it.alertId in ids && it.active && !it.dismissed && it.inStock && it.retailerId != "feeds" && it.url.startsWith("http") }
+            val byKey = rows.groupBy { it.itemKey }
+            Stock.pick(rows.map { Stock.Candidate(it.itemKey, it.retailerId, it.score) }, StockMemory.load(ctx), System.currentTimeMillis()) { if (it == "ebay" || it == "walmart") 2 else 6 }
+                .forEach { c -> byKey[c.key]?.forEachIndexed { i, row ->
+                    if (i == 0) StockReader.read(db, row, s.allowBrowserFallback)
+                    else StockMemory.get(ctx, c.key)?.inStock?.let { there -> db.listings().upsert(row.copy(inStock = there, score = Stock.shownScore(row.score, there))) }
+                } }
+        }.onFailure { if (it is CancellationException) throw it }
 
         // reviews of the best new deals, checked quietly (readable stores only, 2 per run, each product once a week)
         if (postNotifications && s.reviewAuto && autoCands.isNotEmpty())

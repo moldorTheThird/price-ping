@@ -103,6 +103,9 @@ private fun count(n: Int, word: String) = "$n $word${if (n == 1) "" else "s"}"
 fun SettingsScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onPage: (SettingsPage) -> Unit, onStores: () -> Unit) {
     val shell = LocalShell.current
     var verTaps by remember { mutableIntStateOf(0) }
+    val ctx = LocalContext.current
+    // read from the installed package, so it can never go out of date
+    val appVersion = remember { runCatching { ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName }.getOrNull().orEmpty() }
     PageColumn("Settings", onBack) {
         val storesOn = Catalog.all.count { it.id !in s.disabledRetailers }
         val waiting = shell.storesNeedingCheck
@@ -121,7 +124,7 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onPage:
             HubRow(Icons.Rounded.Storage, "Data & setup", "Storage, self-test, clear history") { onPage(SettingsPage.DATA) }
         }
         Text(
-            "Price Ping 2.6.3" + if (com.dealhunter.app.net.Dev.enabled) "  (developer mode)" else "",
+            "Price Ping " + appVersion + if (com.dealhunter.app.net.Dev.enabled) "  (developer mode)" else "",
             style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(start = 4.dp).clickable {
                 verTaps++

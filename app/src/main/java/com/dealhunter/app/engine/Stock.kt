@@ -10,6 +10,22 @@ object Stock {
     /** [inStock] null: the page was read (or tried) and did not say. */
     data class Known(val inStock: Boolean?, val at: Long)
 
+    /** Listing badge from a store reader, and the note shown on the card: in a shop, but it can't be ordered. */
+    const val IN_STORE_BADGE = "in-store-only"
+    const val IN_STORE_FLAG = "In store only"
+
+    /** A listing whose page may be worth reading during a check. */
+    data class Candidate(val key: String, val store: String, val score: Int)
+
+    /** Which pages to read in one check: ones never read first, then the best scores; at most [perStore] each and [total] in all. */
+    fun pick(all: List<Candidate>, known: Map<String, Known>, now: Long, total: Int = 16, perStore: (String) -> Int): List<Candidate> {
+        val taken = HashMap<String, Int>()
+        return all.filter { due(known[it.key], now) }.distinctBy { it.key }
+            .sortedWith(compareBy<Candidate> { if (known[it.key] == null) 0 else 1 }.thenByDescending { it.score })
+            .filter { c -> ((taken[c.store] ?: 0) < perStore(c.store)).also { if (it) taken[c.store] = (taken[c.store] ?: 0) + 1 } }
+            .take(total)
+    }
+
     /** A page is not asked again sooner than this. */
     const val RECHECK_MS = 3 * 3_600_000L
     /** "Sold out" is believed over the search card for this long. */

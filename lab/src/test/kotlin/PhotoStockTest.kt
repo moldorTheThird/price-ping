@@ -76,6 +76,36 @@ class PhotoStockTest {
         assertNull(Stock.decode("junk"))
     }
 
+    /** Micro Center: "N IN STOCK at <store> - Buy In Store" is not something you can order, so it is never a deal to announce. */
+    @Test fun inStoreOnlyIsNotADeal() {
+        fun card(id: String, stock: String) = """<li class="product_wrapper"><a data-name="Acme PLA Filament $id" data-price="7.99" data-id="$id" href="/product/$id/x">x</a>
+            <div class="price_wrapper"><div class="stock">$stock</div><strike>${'$'}15.99</strike></div></li>"""
+        val html = "<ul>" + card("1001", """<span class="inventoryCnt">25+ <span class="msgInStock">IN STOCK</span></span><span class="storeName"> at Acme Store</span> - Buy In Store""") +
+            card("1002", """<span class="availabilityTrunc">Usually ships in 5-7 business days.</span>""") + "</ul>"
+        val url = "https://www.microcenter.com/search/search_results.aspx?Ntt=x"
+        val raws = com.dealhunter.app.net.Extract.parse(org.jsoup.Jsoup.parse(html, url), url, null)
+        val store = raws.single { it.itemId == "1001" }; val ships = raws.single { it.itemId == "1002" }
+        assertFalse(store.inStock); assertTrue(Stock.IN_STORE_BADGE in store.badges)
+        assertTrue(ships.inStock); assertFalse(Stock.IN_STORE_BADGE in ships.badges)
+        val r = com.dealhunter.app.engine.Pipeline.evaluate(raws.map { com.dealhunter.app.engine.Candidate("microcenter", "Micro Center", 0.85, it) },
+            com.dealhunter.app.engine.PipelineInput(query = "Acme PLA Filament", sensitivity = 100, weights = com.dealhunter.app.engine.ScoreWeights(40, 30, 20, 10)))
+        val e = r.evaluated.single { it.raw.itemId == "1001" }
+        assertTrue("scored ${e.finalScore}", e.finalScore <= 25)
+        assertFalse(e.notifiable)
+        assertTrue(Stock.IN_STORE_FLAG in e.flags); assertFalse("Out of stock" in e.flags)
+    }
+
+    @Test fun aCheckReadsUnreadPagesFirstWithinItsLimits() {
+        val all = (1..10).map { Stock.Candidate("m$it", "microcenter", 100 - it) } + (1..5).map { Stock.Candidate("w$it", "walmart", 90) }
+        val known = mapOf("m1" to Stock.Known(true, now - Stock.RECHECK_MS - 1), "m2" to Stock.Known(true, now - 60_000L))
+        val got = Stock.pick(all, known, now) { if (it == "walmart") 2 else 6 }.map { it.key }
+        assertEquals(2, got.count { it.startsWith("w") })
+        assertEquals(6, got.count { it.startsWith("m") })
+        assertFalse("read a minute ago", "m2" in got)
+        assertFalse("never-read ones come before a re-read", "m1" in got)
+        assertTrue(Stock.pick(all, emptyMap(), now, total = 3) { 6 }.size == 3)
+    }
+
     @Test fun aSoldOutDealNeverReadsAsGood() {
         assertEquals(25, Stock.shownScore(81, false))
         assertEquals(12, Stock.shownScore(12, false))

@@ -86,21 +86,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     a.db.listings().byId(d.id)?.let { cur -> a.db.listings().upsert(cur.copy(price = p, priceMax = null)) }
                 }
             }
-            keepPage(d, r)
+            com.dealhunter.app.net.StockReader.keep(a.db, d, r)
         }
         return r
-    }
-
-    /** Keeps what a store page showed beyond the price: whether it is sold out, and a photo the card was missing. */
-    private suspend fun keepPage(d: ListingEntity, r: com.dealhunter.app.net.LiveProduct.Result) {
-        // a community post's link is not the store's product page: it says nothing about stock
-        val there = if (d.retailerId == "feeds") null else com.dealhunter.app.engine.Stock.fromPage(r.snap, d.condition)
-        com.dealhunter.app.net.StockMemory.put(a, d.itemKey, there)
-        val img = com.dealhunter.app.net.ImageUrls.fix(r.snap?.images?.firstOrNull())
-        a.db.listings().byId(d.id)?.let { cur ->
-            val next = cur.copy(inStock = there ?: cur.inStock, imageUrl = cur.imageUrl ?: img)
-            if (next != cur) a.db.listings().upsert(next)
-        }
     }
 
     private val pageReads = ArrayList<Pair<String, Long>>()
@@ -115,16 +103,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val d = a.db.listings().byId(id) ?: continue
             if (d.alertId < 0 || d.retailerId == "feeds" || !d.url.startsWith("http")) continue
             val now = System.currentTimeMillis()
-            if (!com.dealhunter.app.engine.Stock.due(com.dealhunter.app.net.StockMemory.get(a, d.itemKey), now)) continue
+            val known = com.dealhunter.app.net.StockMemory.get(a, d.itemKey)
+            // the search result itself said it can't be bought: nothing to ask the page
+            if (!d.inStock && known == null) continue
+            if (!com.dealhunter.app.engine.Stock.due(known, now)) continue
             val room = synchronized(pageReads) {
                 pageReads.removeAll { now - it.second > 10 * 60_000L }
                 (pageReads.size < 24 && pageReads.count { it.first == d.retailerId } < 8).also { if (it) pageReads += d.retailerId to now }
             }
             if (!room) continue
-            val r = com.dealhunter.app.net.LiveProduct.fetch(d.url, s.allowBrowserFallback, force = false, background = true)
-            if (r.via != "rest") keepPage(d, r)
-            android.util.Log.i("Stock", "${d.retailerId}: read page, stock=${com.dealhunter.app.engine.Stock.fromPage(r.snap, d.condition)}")
-            kotlinx.coroutines.delay(2_500)
+            com.dealhunter.app.net.StockReader.read(a.db, d, s.allowBrowserFallback)
+            kotlinx.coroutines.delay(1_000)
         }
     }
     val message = MutableSharedFlow<String>(extraBufferCapacity = 8)

@@ -74,6 +74,7 @@ fun AlertsScreen(vm: AppViewModel, s: AppSettings, onEdit: (Long) -> Unit) {
                 } else s.intervalMin
                 AlertCard(
                     a, slowedTo = quietWait.takeIf { it > s.intervalMin }, best = deals.filter { it.alertId == a.id && it.inStock }.maxOfOrNull { it.score },
+                    noneOrderable = deals.filter { it.alertId == a.id }.let { l -> l.isNotEmpty() && l.none { it.inStock } },
                     onToggle = { vm.setAlertEnabled(a.id, it) },
                     onThreshold = { vm.setThreshold(a.id, it) },
                     onEdit = { onEdit(a.id) }, onDelete = { confirmDelete = a },
@@ -171,7 +172,7 @@ private fun StoreCheckCard(shell: Shell) {
  */
 @Composable
 private fun AlertCard(
-    a: AlertEntity, slowedTo: Int?, best: Int?, onToggle: (Boolean) -> Unit, onThreshold: (Int) -> Unit,
+    a: AlertEntity, slowedTo: Int?, best: Int?, noneOrderable: Boolean, onToggle: (Boolean) -> Unit, onThreshold: (Int) -> Unit,
     onEdit: () -> Unit, onDelete: () -> Unit, onCheck: () -> Unit, onFixQuery: (String) -> Unit,
 ) {
     var threshold by remember(a.id, a.minScore) { mutableFloatStateOf(a.minScore.toFloat()) }
@@ -216,7 +217,7 @@ private fun AlertCard(
             }
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text(
-                    if (a.lastError != null) "Last check: ${a.lastError}" else if (best == null && a.lastCheckedAt > 0) "Checked ${ago(a.lastCheckedAt)} - nothing matched yet (try loosening filters)" else "Checked ${ago(a.lastCheckedAt)}",
+                    if (a.lastError != null) "Last check: ${a.lastError}" else if (noneOrderable) "Checked ${ago(a.lastCheckedAt)} - nothing you can order right now" else if (best == null && a.lastCheckedAt > 0) "Checked ${ago(a.lastCheckedAt)} - nothing matched yet (try loosening filters)" else "Checked ${ago(a.lastCheckedAt)}",
                     Modifier.weight(1f),
                     style = MaterialTheme.typography.bodySmall,
                     color = if (a.lastError != null) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,

@@ -194,7 +194,9 @@ object Pipeline {
             if (trust.score < 25) fin = min(fin, 30.0)
             if (it.ambiguous) fin = min(fin, if (it.raw.auction) 35.0 else 40.0)
             if (!it.raw.inStock) fin = min(fin, 25.0)
-            val flags = (deal.flags + trust.flags + extraFlags).distinct()
+            val all = (deal.flags + trust.flags + extraFlags).distinct()
+            // not sold out, but not something you can order either: said in its own words
+            val flags = if (Stock.IN_STORE_BADGE in it.raw.badges && !it.raw.inStock) all - "Out of stock" + Stock.IN_STORE_FLAG else all
             Evaluated(
                 it.cand, it.raw, it.key, it.fp, it.landed, it.eff, deal, trust, fin.toInt().coerceIn(0, 100), flags, peers, ref?.price,
                 notifiable = it.raw.inStock && !it.ambiguous && trust.score >= 55,
