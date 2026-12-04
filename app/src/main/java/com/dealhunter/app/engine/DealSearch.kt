@@ -70,26 +70,30 @@ object DealSearch {
         val condition: String,
         val inStock: Boolean,
         val community: Boolean,
-        /** Saving vs the store's "was" price or the market price for the same product, 0..1. */
+        /** Saving vs what similar listings cost, or vs the store's "was" price when there is nothing to compare with, 0..1. */
         val saving: Double?,
         val breakdown: String,
         val fingerprint: String,
         /** Community posts: the store's own product page the post links to. */
         val productUrl: String? = null,
+        /** [saving] is only against the store's own "was" price. */
+        val savingVsList: Boolean = false,
     ) {
         val landed get() = price + (shipping ?: 0.0)
         val savingPct get() = saving?.let { (it * 100).roundToInt() }
     }
 
     fun hits(evals: List<Evaluated>): List<Hit> = evals.map { e ->
-        val ref = listOfNotNull(e.raw.listPrice?.takeIf { it > e.raw.price }, e.reference?.takeIf { it > e.landed }).maxOrNull()
+        // what the same sort of thing costs beats the struck-through number; a suspiciously low price is a question, not a saving
+        val odd = e.flags.any { it.startsWith("Suspicious") }
+        val ref = if (odd) null else e.reference ?: e.raw.listPrice?.takeIf { it > e.raw.price }
         Hit(
             key = e.key, title = e.raw.title, price = e.raw.price, shipping = e.raw.shipping, listPrice = e.raw.listPrice,
             storeId = e.cand.sourceId, storeName = e.cand.sourceName, url = e.raw.url, imageUrl = e.raw.imageUrl,
             score = e.finalScore, trust = e.trust.score, condition = e.raw.condition, inStock = e.raw.inStock,
             community = e.cand.sourceId == "feeds" || "community" in e.raw.badges,
             saving = ref?.let { r -> ((r - e.landed) / r).coerceIn(0.0, 0.95) }?.takeIf { it >= 0.01 },
-            breakdown = e.encode(), fingerprint = e.fingerprint, productUrl = e.raw.productUrl,
+            breakdown = e.encode(), fingerprint = e.fingerprint, productUrl = e.raw.productUrl, savingVsList = e.reference == null,
         )
     }
 

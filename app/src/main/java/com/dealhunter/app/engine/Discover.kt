@@ -181,7 +181,10 @@ object Discover {
             if ("needs-coupon" in l.badges) reasons += "Needs a coupon / promo code"
             if ("needs-prime" in l.badges) reasons += "Prime price"
             if (l.priceMax != null) s -= 0.05
-            val score = (s * 100).roundToInt().coerceIn(0, 100)
+            // whatever the match and the freshness, the score never claims more than the price shows
+            val ceiling = DealValue.ceiling(l.price, was, post.thumbs, post.staffPick, post.rawTitle + " " + post.summary, l.priceMax != null)
+            val score = DealValue.hold((s * 100).roundToInt().coerceIn(0, 100), ceiling)
+            if (ceiling <= DealValue.NO_SAVING) reasons += "No saving shown - check what it usually costs"
             val pick = Pick(key, post, score, interest, reasons, disc?.let { (it * 100).roundToInt() })
             val prev = out[key]
             // the same deal on two feeds: keep the higher-scoring copy (more details: thumbs-up, editor's pick, "was" price)

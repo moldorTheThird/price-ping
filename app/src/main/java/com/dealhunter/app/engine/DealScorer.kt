@@ -351,6 +351,7 @@ object DealScorer {
 
         // 2) History
         val pool = if (i.ownHistory.size >= 3) i.ownHistory else if (i.marketHistory.size >= 3) i.marketHistory else emptyList()
+        var historyGap: Double? = null
         if (pool.isNotEmpty()) {
             val own = i.ownHistory.size >= 3
             val cmp = if (own) landed else eff // own history is the same item/condition; market trend is in new-equivalent terms
@@ -358,14 +359,17 @@ object DealScorer {
             val sDrop = clamp((med - cmp) / med / full)
             val below = pool.count { it < cmp }
             val rank = 1.0 - below.toDouble() / pool.size
-            var s = 0.6 * sDrop + 0.4 * rank
-            if (cmp <= pool.min()) s = max(s, 0.9)
+            historyGap = (med - cmp) / med
+            // a price that has never moved is the lowest and the highest at once: that says nothing about it being a deal
+            val flat = pool.max() <= pool.min() * 1.01 && cmp >= pool.min() * 0.99
+            var s = if (flat) 0.5 else 0.6 * sDrop + 0.4 * rank
+            if (!flat && cmp <= pool.min() && cmp < med * 0.97) s = max(s, 0.9)
             val n = pool.size
             s = 0.5 + (s - 0.5) * (n / (n + 3.0)) // few samples => stay near neutral
             parts += Part(
                 "Price history", s, w.history,
                 "%s over %d samples; typical %.2f%s".format(
-                    if (cmp <= pool.min()) "Lowest" else "%.0f%% of prices were lower".format(below * 100.0 / n),
+                    if (flat) "Price hasn't moved" else if (cmp <= pool.min()) "Lowest" else "%.0f%% of prices were lower".format(below * 100.0 / n),
                     n, med, if (i.ownHistory.size >= 3) "" else " (market trend)",
                 ),
             )
@@ -402,6 +406,21 @@ object DealScorer {
         val active = parts.filter { it.weight > 0 }
         val total = active.sumOf { it.weight }
         var score = if (total == 0) 0.0 else active.sumOf { it.value * it.weight } / total * 100
+        // A deal has to be cheaper than something. Shipping, stock and a good seller make a listing easy to buy, not a bargain.
+        val marketGap = ref?.takeIf { it > 0 }?.let { (it - eff) / it }
+        val solidMarket = marketGap != null && i.marketN >= 3 && i.marketConfidence >= 0.8
+        // the store's own "was" price counts for half, and only while there is nothing better to check it against
+        val saving = listOfNotNull(marketGap, historyGap, if (solidMarket) null else claimed?.let { it / 2 }).maxOrNull() ?: 0.0
+        val ceiling = when {
+            saving < 0.02 -> 50.0
+            solidMarket && marketGap!! < -0.05 -> 55.0      // dearer than the same thing elsewhere, even if it once cost more
+            saving < 0.06 -> 65.0
+            else -> 100.0
+        }
+        if (score > ceiling) {
+            score = ceiling
+            if (ceiling <= 55.0) flags += "i:No real saving found against similar prices"
+        }
         if (!i.inStock) { score = min(score, 25.0); flags += "Out of stock" }
         if (flags.any { it.startsWith("Suspicious") }) score = min(score, 55.0)
         return ScoreResult(score.toInt().coerceIn(0, 100), parts, flags)

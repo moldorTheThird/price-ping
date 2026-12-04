@@ -295,6 +295,7 @@ interface DiscoverDao {
     /** A refresh updates an existing pick's content only, so a save / hide made while it runs is never overwritten. */
     @Update(entity = DiscoverEntity::class) suspend fun updateContent(c: DiscoverContent)
     @Query("UPDATE discover SET saved = :saved WHERE id = :id") suspend fun setSaved(id: Long, saved: Boolean)
+    @Query("UPDATE discover SET score = :score WHERE id = :id") suspend fun setScore(id: Long, score: Int)
     @Query("UPDATE discover SET hidden = :hidden WHERE id = :id") suspend fun setHidden(id: Long, hidden: Boolean)
     @Query("UPDATE discover SET notifiedAt = :ts WHERE id = :id") suspend fun markNotified(id: Long, ts: Long)
     @Query("SELECT COUNT(*) FROM discover WHERE notifiedAt >= :since") suspend fun notifiedSince(since: Long): Int

@@ -1,6 +1,7 @@
 package com.dealhunter.app
 
 import android.app.Application
+import com.dealhunter.app.engine.DealValue
 import com.dealhunter.app.engine.ReviewAnalysis
 import com.dealhunter.app.engine.ReviewReport
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +30,21 @@ class DealHunterApp : Application() {
             prefs.edit().putInt("seen_version", code).apply()
         }
         if (!prefs.getBoolean("names_removed", false)) removeSavedNames(prefs)
+        if (!prefs.getBoolean("picks_rescored", false)) rescorePicks(prefs)
+    }
+
+    /** Once, after updating: Discover picks stored with the old scoring are held to what their price shows. */
+    private fun rescorePicks(prefs: android.content.SharedPreferences) {
+        CoroutineScope(Dispatchers.IO).launch {
+            runCatching {
+                for (d in db.discover().all()) {
+                    val ceiling = DealValue.ceiling(d.price, d.wasPrice, d.thumbs, "Editors' pick" in d.reasons, d.title + " " + d.summary, false)
+                    val score = DealValue.hold(d.score, ceiling)
+                    if (score != d.score) db.discover().setScore(d.id, score)
+                }
+                prefs.edit().putBoolean("picks_rescored", true).apply()
+            }
+        }
     }
 
     /** Once, after updating: takes names out of review reports saved earlier, and deletes old captures of pages that name people. */

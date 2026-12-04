@@ -223,7 +223,7 @@ private fun Results(
         if (cards.isNotEmpty()) item { FeedLabel(if (sort == DealSearch.Sort.BEST) "Best deals" else sort.label, "from the stores, scored like your alerts") }
         items(cards, key = { "h" + it.first.key + it.first.storeId }) { (hit, l) ->
             // a saving is only worth highlighting on a listing the engine trusts (a "suspiciously low" price is not a saving)
-            val note = hit.savingPct?.takeIf { it >= 5 && hit.trust >= 50 }?.let { p -> if (hit.listPrice != null && hit.listPrice > hit.price) "$p% off" else "$p% below the usual price" }
+            val note = hit.savingPct?.takeIf { it >= 5 && hit.trust >= 50 }?.let { p -> if (hit.savingVsList) "$p% off" else "$p% below the usual price" }
             Box(Modifier.animateItemPlacement().padding(horizontal = 16.dp)) {
                 DealCard(l, alertName = null, highlight = false, note = (if (hit.community) "Community deal post" + (note?.let { " - $it" } ?: "") else note)) { vm.openHit(hit) }
             }

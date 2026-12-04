@@ -55,6 +55,13 @@ object DealFeeds {
     }
 
     private val dollars = Regex("""\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)""")
+    private val afterNotPrice = Regex("""^\s*(?:\+\s*)?(?:off\b|back\b|in (?:store )?credit|(?:[\w']+\s+)?(?:e-?)?gift ?card|egc\b|reward|(?:promo(?:tional)? |store )?credit\b|savings\b|coupon\b|orders?\b)""", RegexOption.IGNORE_CASE)
+    private val beforeNotPrice = Regex("""(?:free (?:s&h|shipping|delivery)\s*(?:w/|with|on|over|at|for)\s*(?:orders?\s*)?(?:of\s*|over\s*)?|\borders?\s*(?:of|over)\s*|\bsave\s*(?:up to\s*)?|\bspend\s*)$""", RegexOption.IGNORE_CASE)
+
+    /** A dollar amount in a title is the price unless it is a saving, a gift card, or the minimum for free shipping. */
+    private fun isPrice(title: String, m: MatchResult): Boolean =
+        !afterNotPrice.containsMatchIn(title.substring(m.range.last + 1)) && !beforeNotPrice.containsMatchIn(title.substring(0, m.range.first))
+
     private val tailNoise = Regex("""\s*(?:\+|w/|with|&)?\s*(?:free\s+(?:s&h|shipping|s&amp;h)[^$]*|free\s+shipping[^$]*)$""", RegexOption.IGNORE_CASE)
     private val leadNoise = Regex("""^\s*(?:\(starts [^)]*\)|\[[^\]]*]|\([^)]*\bonly\b[^)]*\))\s*""", RegexOption.IGNORE_CASE)
     private val ambiguousPrice = Regex("""\bor less\b|\bstarting (?:at|from)\b|\bfrom \$|\bup to\b|\band up\b|\+ more|& more""", RegexOption.IGNORE_CASE)
@@ -192,6 +199,8 @@ object DealFeeds {
     }
 
     private val wasWords = Regex("""(?:on sale from|reg(?:ular(?:ly)?)?\.?|was|list(?:\s+price)?|originally|orig\.?|msrp|retails? (?:for)?|normally|compared? (?:at|to))\s*:?\s*\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
+    private val usualAverage = Regex("""\b(?:\d{2,3}[- ]day|recent|typical|usual|historical) average (?:price )?(?:of |is )?(?:around |about )?\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)
+    private val nextBest = Regex("""\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?) (?:less|lower|under|cheaper) than (?:the )?next[- ]best""", RegexOption.IGNORE_CASE)
     private val savings = Regex("""(?:savings? of|save|saves you)\s*\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)|\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?) off\b(?! (?:orders?|purchases?|when|\$))""", RegexOption.IGNORE_CASE)
     private val pctOff = Regex("""\b(\d{1,2})% off\b""", RegexOption.IGNORE_CASE)
 
@@ -201,12 +210,16 @@ object DealFeeds {
      */
     fun wasPrice(text: String, price: Double): Double? {
         fun ok(v: Double?) = v?.takeIf { it >= price * 1.05 && it <= price * 10 }
+        // what it usually sells for beats any list price: when a post says so, that is the only comparison (even if it shows no saving)
+        usualAverage.find(text)?.let { m -> return ok(m.groupValues[1].replace(",", "").toDoubleOrNull()) }
+        nextBest.find(text)?.let { m -> return ok(m.groupValues[1].replace(",", "").toDoubleOrNull()?.let { Math.round((price + it) * 100) / 100.0 }) }
         wasWords.findAll(text).forEach { m -> ok(m.groupValues[1].replace(",", "").toDoubleOrNull())?.let { return it } }
-        savings.findAll(text).forEach { m ->
+        fun upTo(m: MatchResult) = text.substring(0, m.range.first).trimEnd().endsWith("up to", ignoreCase = true)
+        savings.findAll(text).filterNot(::upTo).forEach { m ->
             val v = (m.groupValues[1].ifBlank { m.groupValues[2] }).replace(",", "").toDoubleOrNull()
             ok(v?.let { price + it })?.let { return Math.round(it * 100) / 100.0 }
         }
-        pctOff.findAll(text).forEach { m ->
+        pctOff.findAll(text).filterNot(::upTo).forEach { m ->
             val p = m.groupValues[1].toInt()
             if (p in 5..90) ok(price / (1 - p / 100.0))?.let { return Math.round(it * 100) / 100.0 }
         }
@@ -241,7 +254,9 @@ object DealFeeds {
 
         // TechBargains ends every title with the price ("... $225 eGift Card + $25 Card $225"); others lead with it
         val endPriced = feed.id == "techbargains"
-        val m = (if (endPriced) dollars.findAll(rawTitle).lastOrNull() else dollars.find(rawTitle)) ?: return null
+        val amounts = dollars.findAll(rawTitle).filter { isPrice(rawTitle, it) }
+        // a sale announced for later may name only its saving; a deal that is live now needs a price of its own
+        val m = (if (endPriced) amounts.lastOrNull() else amounts.firstOrNull()) ?: (if (startOf(rawTitle, now) != null) dollars.find(rawTitle) else null) ?: return null
         val price = m.groupValues[1].replace(",", "").toDoubleOrNull()?.takeIf { it >= 1.0 } ?: return null
         val ambiguous = ambiguousPrice.containsMatchIn(rawTitle)
 
