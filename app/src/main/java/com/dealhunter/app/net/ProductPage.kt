@@ -114,6 +114,8 @@ object ProductPage {
             if (price != null) source = "page layout"
             list = list ?: wrap?.select(".strike, [class*=strike], s")?.firstNotNullOfOrNull { parsePrice(it.text()) }?.takeIf { lp -> price == null || lp > price!! }
         }
+        // Walmart says whether this product (not the sponsored ones around it) is in stock in its page data
+        if (stock == null && "walmart." in host) stock = walmartStock(doc)
         // 3) microdata / Open Graph product tags
         if (price == null) {
             price = num(meta(doc, "product:price:amount") ?: meta(doc, "og:price:amount")
@@ -129,6 +131,12 @@ object ProductPage {
         return Snapshot(title?.take(200), price?.takeIf { it > 0 && it.isFinite() }, list?.takeIf { lp -> price == null || lp > price!! }, stock, clean, cur, source,
             ambiguous = ambiguous && source == "structured data", condition = condition)
     }
+
+    private fun walmartStock(doc: Document): Boolean? = runCatching {
+        var o: JSONObject? = JSONObject(doc.selectFirst("script#__NEXT_DATA__")?.data().orEmpty())
+        for (k in listOf("props", "pageProps", "initialData", "data", "product")) o = o?.optJSONObject(k)
+        when (o?.optString("availabilityStatus")) { "IN_STOCK" -> true; "OUT_OF_STOCK" -> false; else -> null }
+    }.getOrNull()
 
     private fun meta(doc: Document, prop: String): String? =
         doc.selectFirst("meta[property=$prop], meta[name=$prop]")?.attr("content")?.trim()?.takeIf { it.isNotBlank() }

@@ -73,7 +73,7 @@ fun AlertsScreen(vm: AppViewModel, s: AppSettings, onEdit: (Long) -> Unit) {
                     com.dealhunter.app.engine.Pacing.dueAfterMin(s.intervalMin, com.dealhunter.app.engine.PaceStore.quiet(context, a.id))
                 } else s.intervalMin
                 AlertCard(
-                    a, slowedTo = quietWait.takeIf { it > s.intervalMin }, best = deals.filter { it.alertId == a.id }.maxOfOrNull { it.score },
+                    a, slowedTo = quietWait.takeIf { it > s.intervalMin }, best = deals.filter { it.alertId == a.id && it.inStock }.maxOfOrNull { it.score },
                     onToggle = { vm.setAlertEnabled(a.id, it) },
                     onThreshold = { vm.setThreshold(a.id, it) },
                     onEdit = { onEdit(a.id) }, onDelete = { confirmDelete = a },

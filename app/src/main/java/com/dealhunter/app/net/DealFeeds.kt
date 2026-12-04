@@ -191,11 +191,12 @@ object DealFeeds {
 
     /** The post's photo: the feed's media tag, else the first picture in its description. */
     fun imageOf(el: org.jsoup.nodes.Element): String? {
-        el.selectFirst("media|content[url], media|thumbnail[url], enclosure[url]")?.attr("url")?.takeIf { it.startsWith("http") }?.let { return it }
-        el.selectFirst("imagelink")?.text()?.trim()?.takeIf { it.startsWith("http") }?.let { return it }
+        val page = el.selectFirst("link")?.text()?.trim()
+        ImageUrls.fix(el.selectFirst("media|content[url], media|thumbnail[url], enclosure[url]")?.attr("url"), page)?.let { return it }
+        ImageUrls.fix(el.selectFirst("imagelink")?.text(), page)?.let { return it }
         val html = el.selectFirst("content|encoded")?.text().orEmpty() + " " + el.selectFirst("description")?.text().orEmpty()
         if ('<' !in html) return null
-        return Jsoup.parse(html).select("img[src]").map { it.attr("src") }.firstOrNull { it.startsWith("http") && !it.contains("pixel", true) && !it.endsWith(".gif") }
+        return Jsoup.parse(html).select("img[src]").mapNotNull { ImageUrls.fix(it.attr("src"), page) }.firstOrNull { !it.contains("pixel", true) && !it.endsWith(".gif") }
     }
 
     private val wasWords = Regex("""(?:on sale from|reg(?:ular(?:ly)?)?\.?|was|list(?:\s+price)?|originally|orig\.?|msrp|retails? (?:for)?|normally|compared? (?:at|to))\s*:?\s*\$\s?(\d{1,3}(?:,\d{3})+(?:\.\d{1,2})?|\d+(?:\.\d{1,2})?)""", RegexOption.IGNORE_CASE)

@@ -137,7 +137,7 @@ fun DiscoverScreen(vm: AppViewModel, s: AppSettings, onSetup: () -> Unit, onOpen
         val id = top.firstOrNull()?.id ?: return@LaunchedEffect
         if (id != firstShown) { firstShown = id; topRow.scrollToItem(0) }
     }
-    val fromAlerts = remember(deals) { deals.filter { it.score >= 75 }.sortedByDescending { it.score }.take(3) }
+    val fromAlerts = remember(deals) { deals.filter { it.inStock && it.score >= 75 }.sortedByDescending { it.score }.take(3) }
     val tabs = remember(picks) { picks.mapNotNull { it.interest }.distinct().filter { it != "custom" }.mapNotNull { Discover.interest(it) } }
 
     // remember which picks have been on screen, for the next pull

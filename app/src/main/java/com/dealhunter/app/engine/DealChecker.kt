@@ -103,9 +103,13 @@ class DealChecker(
             // A card price that was checked against its store page and found different keeps the page's price while the card shows the same
             // number, so the same wrong card never fires the same wrong alert twice.
             val truth = PriceTruth.load(ctx)
+            // and what a store page said about stock counts over a search card that says nothing about it
+            val stock = StockMemory.load(ctx)
             var cands = results.flatMap { (src, r) -> r.first.map { Candidate(src.id, src.name, src.reliability, it, src.membership) } }.map { c ->
-                val p = PriceVerify.remembered(c.raw.price, truth[ItemKey.canonical(c.sourceId, c.raw)], now)
-                if (p == null) c else c.copy(raw = c.raw.copy(price = p, priceMax = null, badges = c.raw.badges + "price-corrected"))
+                val key = ItemKey.canonical(c.sourceId, c.raw)
+                val p = PriceVerify.remembered(c.raw.price, truth[key], now)
+                val raw = c.raw.copy(inStock = Stock.apply(c.raw.inStock, stock[key], now))
+                c.copy(raw = if (p == null) raw else raw.copy(price = p, priceMax = null, badges = raw.badges + "price-corrected"))
             }
             cands.map { ItemKey.canonical(it.sourceId, it.raw) }.toSet().forEach { histCache[it] = db.prices().history(alert.id, it, since) }
             // a new alert starts with what other alerts have already recorded about the same listings
@@ -168,7 +172,16 @@ class DealChecker(
                             continue
                         }
                         pagesRead[e.cand.sourceId] = (pagesRead[e.cand.sourceId] ?: 0) + 1
-                        val page = runCatching { LiveProduct.fetch(e.raw.url, s.allowBrowserFallback, force = false, background = true).snap?.priceFor(e.raw.condition) }.getOrNull()
+                        val snap = runCatching { LiveProduct.fetch(e.raw.url, s.allowBrowserFallback, force = false, background = true).snap }.getOrNull()
+                        val page = snap?.priceFor(e.raw.condition)
+                        // sold out on its page: judged again as sold out, so it is never announced
+                        Stock.fromPage(snap, e.raw.condition)?.let { there ->
+                            StockMemory.put(ctx, e.key, there)
+                            if (!there && e.raw.inStock) {
+                                cands = cands.map { c -> if (ItemKey.canonical(c.sourceId, c.raw) == e.key) c.copy(raw = c.raw.copy(inStock = false)) else c }
+                                changed = true
+                            }
+                        }
                         val o = PriceVerify.judge(e.raw.price, page)
                         verdicts[e.key] = o
                         PriceStats.record(ctx, e.cand.sourceId, o.kind)
@@ -215,7 +228,7 @@ class DealChecker(
                     id = prev?.takeIf { it.itemKey == e.key }?.id ?: 0, alertId = alert.id, itemKey = e.key,
                     retailerId = e.cand.sourceId, retailerName = e.cand.sourceName, title = e.raw.title,
                     price = e.raw.price, shipping = e.raw.shipping, listPrice = e.raw.listPrice,
-                    inStock = e.raw.inStock, condition = e.raw.condition, url = e.raw.url, imageUrl = e.raw.imageUrl,
+                    inStock = e.raw.inStock, condition = e.raw.condition, url = e.raw.url, imageUrl = e.raw.imageUrl ?: prev?.imageUrl,
                     score = score, breakdown = d.breakdown,
                     firstSeen = prev?.firstSeen ?: now, lastSeen = now,
                     lastNotifiedPrice = lastNotified, dismissed = prev?.dismissed ?: false, active = true,
