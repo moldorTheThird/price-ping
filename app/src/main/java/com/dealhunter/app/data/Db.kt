@@ -23,6 +23,8 @@ data class AlertEntity(
     val soundUri: String? = null,    // null = Price Ping default sound, "silent", or a content/android.resource URI
     /** From the last check: "<message>|<corrected search>" when the search looks mistyped ("1TD SSD" -> "1TB SSD"). */
     val hint: String? = null,
+    /** "Tell me when it is at or under": pings whatever the score, price including shipping. */
+    val targetPrice: Double? = null,
 ) {
     val retailerIds: List<String> get() = retailers.split(',').map { it.trim() }.filter { it.isNotEmpty() }
     fun toDedupe() = com.dealhunter.app.engine.AlertDedupe.A(id, name, query, excludeTerms, minPrice, maxPrice, condition, retailers, createdAt, enabled)
@@ -242,6 +244,7 @@ interface ListingDao {
 @Dao
 interface DismissalDao {
     @Insert(onConflict = OnConflictStrategy.IGNORE) suspend fun add(d: Dismissal)
+    @Query("SELECT * FROM dismissals WHERE alertId = :alertId") suspend fun all(alertId: Long): List<Dismissal>
     @Query("SELECT itemKey FROM dismissals WHERE alertId = :alertId") suspend fun keys(alertId: Long): List<String>
     @Query("SELECT fingerprint FROM dismissals WHERE alertId = :alertId AND fingerprint != ''") suspend fun fingerprints(alertId: Long): List<String>
     @Query("SELECT COUNT(*) FROM dismissals") fun observeCount(): Flow<Int>
@@ -368,7 +371,7 @@ interface SiteDao {
 
 @Database(
     entities = [AlertEntity::class, ListingEntity::class, PricePoint::class, CustomSiteEntity::class, Dismissal::class, DiscoverEntity::class, ReviewEntity::class, PurchaseEntity::class],
-    version = 9,
+    version = 10,
     exportSchema = false,
 )
 abstract class AppDb : RoomDatabase() {
@@ -389,9 +392,11 @@ abstract class AppDb : RoomDatabase() {
     suspend fun mergeAlerts(keep: Long, others: List<Long>) = withTransaction {
         val k = alerts().get(keep) ?: return@withTransaction
         var enabled = k.enabled; var last = k.lastCheckedAt
+        var target = k.targetPrice
         for (o in others.filter { it != keep }) {
             val a = alerts().get(o) ?: continue
             enabled = enabled || a.enabled; last = maxOf(last, a.lastCheckedAt)
+            target = target ?: a.targetPrice
             merge().moveListings(o, keep); listings().deleteForAlert(o)
             merge().movePrices(o, keep)
             merge().moveDismissals(o, keep); dismissals().deleteForAlert(o)
@@ -399,7 +404,7 @@ abstract class AppDb : RoomDatabase() {
             alerts().delete(o)
         }
         merge().dedupePrices(keep)
-        alerts().upsert(k.copy(enabled = enabled, lastCheckedAt = last))
+        alerts().upsert(k.copy(enabled = enabled, lastCheckedAt = last, targetPrice = target))
     }
 
     /** Dismiss for good: remembered by exact key AND by title fingerprint, so a changed URL / price / tracking id can't resurrect it. */
@@ -411,6 +416,12 @@ abstract class AppDb : RoomDatabase() {
     }
 
     companion object {
+        val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE alerts ADD COLUMN targetPrice REAL")
+            }
+        }
+
         fun create(ctx: Context): AppDb =
             Room.databaseBuilder(ctx, AppDb::class.java, "dealhunter.db")
                 .addMigrations(object : androidx.room.migration.Migration(1, 2) {
@@ -477,6 +488,7 @@ abstract class AppDb : RoomDatabase() {
                         db.execSQL("ALTER TABLE discover ADD COLUMN productUrl TEXT")
                     }
                 })
+                .addMigrations(MIGRATION_9_10)
                 .fallbackToDestructiveMigration()
                 .build()
     }

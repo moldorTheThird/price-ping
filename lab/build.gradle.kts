@@ -11,7 +11,7 @@ val engineFiles = listOf(
     "net/ProductPage.kt", "engine/PriceInsight.kt", "engine/Discover.kt", "engine/StoragePolicy.kt",
     "engine/ReviewAnalysis.kt", "engine/TextCues.kt", "engine/TextModel.kt", "net/ReviewPages.kt", "engine/DealSearch.kt",
     "engine/AlertDedupe.kt", "engine/PriceProtection.kt", "engine/BuyAdvice.kt", "engine/OtherStores.kt",
-    "engine/SpecMatch.kt", "engine/EbayRecall.kt", "engine/PriceVerify.kt", "engine/AlertGate.kt", "engine/ChartDots.kt", "engine/Taste.kt", "engine/StoreHealth.kt", "engine/Pacing.kt", "engine/DealMatch.kt", "engine/Anonymize.kt", "engine/DiscoverFresh.kt", "engine/DealValue.kt", "engine/Stock.kt", "net/ImageUrls.kt", "engine/Announced.kt",
+    "engine/SpecMatch.kt", "engine/EbayRecall.kt", "engine/PriceVerify.kt", "engine/AlertGate.kt", "engine/ChartDots.kt", "engine/Taste.kt", "engine/StoreHealth.kt", "engine/Pacing.kt", "engine/DealMatch.kt", "engine/Anonymize.kt", "engine/DiscoverFresh.kt", "engine/DealValue.kt", "engine/Stock.kt", "net/ImageUrls.kt", "engine/Announced.kt", "engine/Politeness.kt", "engine/TargetPrice.kt", "engine/Backup.kt",
 )
 
 sourceSets {

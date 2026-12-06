@@ -19,4 +19,5 @@ object StockMemory {
     }
 
     fun forget(ctx: Context, key: String) { p(ctx).edit().remove(key).apply() }
+    fun clear(ctx: Context) { p(ctx).edit().clear().apply() }
 }

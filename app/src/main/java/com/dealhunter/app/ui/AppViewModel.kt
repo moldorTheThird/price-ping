@@ -541,9 +541,54 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun runLab(query: String) { viewModelScope.launch { if (query == "probe") com.dealhunter.app.engine.Lab.probe(a) else com.dealhunter.app.engine.Lab.run(a, query) } }
 
+    /** Writes alerts, own sites, saved picks, purchases and preferences (never store keys) to the file the user chose. */
+    fun exportData(uri: android.net.Uri) = viewModelScope.launch {
+        val ok = runCatching {
+            val text = com.dealhunter.app.engine.BackupStore.export(a.db, a.settings.current())
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { a.contentResolver.openOutputStream(uri, "wt")!!.use { it.write(text.toByteArray()) } }
+        }.isSuccess
+        message.tryEmit(if (ok) "Exported. Store keys and sign-ins are not in the file." else "Could not write that file")
+    }
+
+    fun importData(uri: android.net.Uri) = viewModelScope.launch {
+        val data = runCatching {
+            kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                a.contentResolver.openInputStream(uri)!!.use { stream ->
+                    val max = com.dealhunter.app.engine.Backup.MAX_CHARS
+                    val buf = CharArray(max + 1); var n = 0
+                    val reader = stream.reader()
+                    while (n <= max) { val r = reader.read(buf, n, buf.size - n); if (r < 0) break; n += r }
+                    com.dealhunter.app.engine.Backup.decode(String(buf, 0, n))
+                }
+            }
+        }.getOrNull()
+        if (data == null) { message.tryEmit("That is not a Price Ping export"); return@launch }
+        val added = runCatching { com.dealhunter.app.engine.BackupStore.import(a.db, a.settings, data) }.getOrNull()
+        if (added == null) { message.tryEmit("Could not import that file"); return@launch }
+        Scheduler.sync(a)
+        message.tryEmit(added.text())
+        if (added.alerts > 0) runNow()
+    }
+
+    /** Forgets the cookies stores have set in the app (this also signs out of Amazon here). */
+    fun clearStoreCookies() = viewModelScope.launch {
+        android.webkit.CookieManager.getInstance().removeAllCookies(null)
+        android.webkit.CookieManager.getInstance().flush()
+        a.settings.update { it.copy(amazonReviews = false) }
+        message.tryEmit("Store cookies cleared")
+    }
+
     fun clearHistory() = viewModelScope.launch {
         a.db.prices().deleteAll(); a.db.listings().deleteAll(); a.db.dismissals().clear()
         com.dealhunter.app.engine.Announced.at(a.filesDir).clear()
+        com.dealhunter.app.engine.HealthStore.clear(a)
+        com.dealhunter.app.engine.PaceStore.clear(a)
+        com.dealhunter.app.engine.WorkLog.clear(a)
+        com.dealhunter.app.net.PriceTruth.clear(a)
+        com.dealhunter.app.net.PriceStats.clear(a)
+        com.dealhunter.app.net.StockMemory.clear(a)
+        com.dealhunter.app.net.RenderMemory.clear()
+        com.dealhunter.app.net.BrowserFirst.clear()
         message.tryEmit("History and deals cleared")
     }
 

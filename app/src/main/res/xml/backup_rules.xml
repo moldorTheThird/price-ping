@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 11 and older. Left out of backups: the in-app browser's sessions, recent searches and developer captures.
+     Store keys are in the settings file, encrypted with a key that stays on the phone (KeyVault). -->
+<full-backup-content>
+    <exclude domain="root" path="app_webview" />
+    <exclude domain="sharedpref" path="search.xml" />
+    <exclude domain="external" path="snapshots" />
+</full-backup-content>

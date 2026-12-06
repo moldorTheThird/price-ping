@@ -49,6 +49,7 @@ fun AlertWizardScreen(vm: AppViewModel, s: AppSettings, id: Long, onDone: () -> 
     var exclude by rememberSaveable { mutableStateOf("") }
     var minP by rememberSaveable { mutableStateOf("") }
     var maxP by rememberSaveable { mutableStateOf("") }
+    var targetP by rememberSaveable { mutableStateOf("") }
     var cond by rememberSaveable { mutableStateOf("ANY") }
     var picked by rememberSaveable { mutableStateOf(setOf<String>()) }
     var onlyMode by rememberSaveable { mutableStateOf(false) }   // "only the stores I choose" (stays on even if all are unticked)
@@ -64,6 +65,7 @@ fun AlertWizardScreen(vm: AppViewModel, s: AppSettings, id: Long, onDone: () -> 
             existing?.let {
                 name = it.name; query = it.query; exclude = it.excludeTerms
                 minP = it.minPrice?.let { v -> "%.2f".format(v) } ?: ""; maxP = it.maxPrice?.let { v -> "%.2f".format(v) } ?: ""
+                targetP = it.targetPrice?.let { v -> "%.2f".format(v) } ?: ""
                 cond = it.condition; picked = it.retailerIds.toSet(); onlyMode = it.retailerIds.isNotEmpty(); sens = it.sensitivity; thr = it.minScore; enabled = it.enabled; sound = it.soundUri
                 step = REVIEW
             } ?: run { sens = 50 }
@@ -72,6 +74,7 @@ fun AlertWizardScreen(vm: AppViewModel, s: AppSettings, id: Long, onDone: () -> 
     }
 
     val minV = minP.toDoubleOrNull(); val maxV = maxP.toDoubleOrNull()
+    val targetV = targetP.toDoubleOrNull()?.takeIf { it > 0 }
     val rangeBad = minV != null && maxV != null && minV > maxV
     val canNext = when (step) { 0 -> Relevance.tokens(query).isNotEmpty(); 1 -> !rangeBad; 2 -> !onlyMode || picked.isNotEmpty(); else -> true }
 
@@ -82,7 +85,7 @@ fun AlertWizardScreen(vm: AppViewModel, s: AppSettings, id: Long, onDone: () -> 
                 name = name.trim().ifBlank { cleanQuery(query) }.take(80), query = cleanQuery(query), excludeTerms = exclude.trim(),
                 minPrice = minV, maxPrice = maxV, condition = cond,
                 retailers = if (onlyMode) picked.joinToString(",") else "", sensitivity = sens, minScore = thr, enabled = enabled, soundUri = sound,
-                createdAt = existing?.createdAt ?: System.currentTimeMillis(),
+                createdAt = existing?.createdAt ?: System.currentTimeMillis(), targetPrice = targetV,
             ),
         )
         onDone()
@@ -170,6 +173,13 @@ fun AlertWizardScreen(vm: AppViewModel, s: AppSettings, id: Long, onDone: () -> 
                         style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                Text("Your price (optional)", style = MaterialTheme.typography.titleSmall)
+                OutlinedTextField(targetP, { targetP = cleanPrice(it) }, label = { Text("Tell me at or under") }, prefix = { Text("$") }, singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), modifier = Modifier.fillMaxWidth())
+                Text("You are also pinged when the price with shipping gets this low, whatever the score. Wrong items and sold-out listings are still left out.",
+                    style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (targetV != null && ((maxV != null && targetV > maxV) || (minV != null && targetV < minV)))
+                    Text("This is outside your price range, so check the two.", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
                 Explain("The score weighs the price against other stores, the item's own price history, how easy it is to buy (stock, shipping, condition, seller) and any recent price drop. You can change this alert's bar any time from its card.")
             }
             4 -> SoundStep(sound) { sound = it }
@@ -188,7 +198,7 @@ fun AlertWizardScreen(vm: AppViewModel, s: AppSettings, id: Long, onDone: () -> 
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SummaryRow("Stores", if (!onlyMode || picked.isEmpty()) "All my ready stores" else "${picked.size} selected") { step = 2 }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                        SummaryRow("Notify me when", "Score ${thr}+ (${sensitivityName(sens).lowercase()})") { step = 3 }
+                        SummaryRow("Notify me when", "Score ${thr}+ (${sensitivityName(sens).lowercase()})" + (targetV?.let { ", or at or under ${money(it)}" } ?: "")) { step = 3 }
                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         SummaryRow("Sound", Sounds.label(ctx, sound)) { step = 4 }
                     }

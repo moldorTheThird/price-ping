@@ -194,11 +194,17 @@ class SettingsRepo(private val ctx: Context) {
             disabledRetailers = p[K.disabled] ?: d.disabledRetailers,
             apiEnabled = p[K.apiOn] ?: d.apiEnabled,
             creds = p.asMap().filter { it.key.name.startsWith("cred_") }
-                .mapKeys { it.key.name }.mapValues { it.value.toString() },
+                .mapKeys { it.key.name }.mapNotNull { (k, v) -> KeyVault.open(v.toString())?.let { k to it } }.toMap(),
         )
     }
 
     suspend fun current(): AppSettings = flow.first()
+
+    /** Keys saved by earlier versions were plain text: write them again, encrypted. */
+    suspend fun sealPlainKeys() {
+        val plain = ctx.store.data.first().asMap().any { (k, v) -> k.name.startsWith("cred_") && !v.toString().startsWith(KeyVault.PREFIX) }
+        if (plain) update { it }
+    }
 
     suspend fun update(block: (AppSettings) -> AppSettings) {
         ctx.store.edit { p ->
@@ -248,9 +254,10 @@ class SettingsRepo(private val ctx: Context) {
             p[K.wMomentum] = n.wMomentum
             p[K.disabled] = n.disabledRetailers
             p[K.apiOn] = n.apiEnabled
-            // credentials: rewrite the whole cred_* set
-            p.asMap().keys.filter { it.name.startsWith("cred_") }.forEach { p.remove(it) }
-            n.creds.forEach { (k, v) -> if (v.isNotBlank()) p[stringPreferencesKey(k)] = v }
+            // credentials: rewrite the cred_* set, encrypted. One this phone could not open just now is left as it is, not thrown away.
+            p.asMap().entries.filter { (k, v) -> k.name.startsWith("cred_") && (k.name in n.creds || KeyVault.open(v.toString()) != null) }
+                .map { it.key }.forEach { p.remove(it) }
+            n.creds.forEach { (k, v) -> if (v.isNotBlank()) p[stringPreferencesKey(k)] = KeyVault.seal(v) }
         }
     }
 }

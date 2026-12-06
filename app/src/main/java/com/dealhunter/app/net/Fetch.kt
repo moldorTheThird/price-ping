@@ -47,6 +47,9 @@ object Ctx { lateinit var app: Context }
 /** Thrown when a site answers with a captcha / bot check instead of results. We never try to defeat it. */
 class BotBlockException(message: String) : ProviderException(message)
 
+/** The store answered "too many requests" and nothing else: wait as long as it asks. Not a bot check, so there is nothing to verify. */
+class SlowDownException(val waitMs: Long) : ProviderException("the store asked the app to slow down")
+
 /** The store answered, but its page can't be read by an automated client and there is nothing a person can solve (e.g. Target's "page unavailable"). */
 class SiteUnreadableException(message: String) : ProviderException(message)
 
@@ -94,6 +97,8 @@ object Cooldown {
         p().edit().putInt("rn_$id", n).putLong("r_$id", System.currentTimeMillis() + (if (n <= 1) 45L else 90L) * 60_000).apply()
     }
     fun resting(id: String): Boolean = p().getLong("r_$id", 0) > System.currentTimeMillis()
+    /** A rest of the length the store itself asked for. */
+    fun restFor(id: String, ms: Long) { p().edit().putLong("r_$id", System.currentTimeMillis() + ms).apply() }
     fun blocked(id: String) = until(id) > System.currentTimeMillis()
     /** The store can't be read right now and no human check will help: pause quietly for a few hours (no "Verify" button, no strikes). */
     fun softTrip(id: String, hours: Long = 6) {
@@ -140,6 +145,18 @@ object HostPacer {
         }
         if (wait > 0) kotlinx.coroutines.delay(wait)
     }
+}
+
+/**
+ * Stores that refuse the plain request but answer the on-device browser: for a few days the app goes straight to the browser, so
+ * each search is one request, not a refused one followed by another.
+ */
+object BrowserFirst {
+    private fun p() = Ctx.app.getSharedPreferences("browser_first", Context.MODE_PRIVATE)
+    fun use(host: String): Boolean = p().getLong(host, 0) > System.currentTimeMillis()
+    fun learn(host: String) { p().edit().putLong(host, System.currentTimeMillis() + com.dealhunter.app.engine.Politeness.BROWSER_FIRST_MS).apply() }
+    fun forget(host: String) { p().edit().remove(host).apply() }
+    fun clear() { p().edit().clear().apply() }
 }
 
 /** Search results kept for a few minutes: two alerts (or an alert and a search) asking one store the same thing share one request. */
@@ -331,8 +348,11 @@ class WebProvider(
         var unreadable = false
         var tempError = false
         var out: List<RawListing> = emptyList()
+        // had a session before this search began (a cookie set by a refusal is not one)
+        val hadSession = cookiesFor(url) != null
+        val skipPlain = !useBrowser && allowBrowserFallback && BrowserFirst.use(hostOf(url))
 
-        if (!useBrowser) {
+        if (!useBrowser && !skipPlain) {
             val req = Request.Builder().url(url)
                 .header("User-Agent", Http.UA)
                 .header("Accept", "text/html,application/xhtml+xml")
@@ -344,9 +364,15 @@ class WebProvider(
                 if (e.message?.contains("stream was reset", true) == true || e.message?.contains("INTERNAL_ERROR", true) == true) null
                 else throw e
             }
-            android.util.Log.i("WebProvider", "plain ${hostOf(url)} -> ${r?.let { "HTTP ${it.code}, ${it.body.length} bytes" } ?: "connection refused"}, session=${cookiesFor(url) != null}")
+            android.util.Log.i("WebProvider", "plain ${hostOf(url)} -> ${r?.let { "HTTP ${it.code}, ${it.body.length} bytes" } ?: "connection refused"}, session=$hadSession")
             when {
                 r == null -> blocked = true
+                // "too many requests" (or "unavailable, retry later") without a challenge: stop, and wait as long as asked
+                (r.code == 429 || r.code == 503 && r.retryAfter != null) && !looksBlocked(r.body) -> {
+                    val wait = com.dealhunter.app.engine.Politeness.retryAfterMs(r.retryAfter, System.currentTimeMillis())
+                    LiveProduct.restHost(url, wait = wait)
+                    throw SlowDownException(wait)
+                }
                 r.code in listOf(403, 429, 503) -> blocked = true
                 r.code !in 200..299 -> throw ProviderException("HTTP ${r.code}")
                 else -> {
@@ -359,12 +385,13 @@ class WebProvider(
         }
         // Empty / near-empty (<3 items) but not blocked => most likely a JavaScript-rendered page.
         // Skipped when the plain page did answer with something and the browser has repeatedly added nothing for this site.
-        if (out.size < 3 && !blocked && (useBrowser || allowBrowserFallback && (out.isEmpty() || RenderMemory.worthIt(hostOf(url))))) {
+        if (out.size < 3 && !blocked && (useBrowser || skipPlain || allowBrowserFallback && (out.isEmpty() || RenderMemory.worthIt(hostOf(url))))) {
             val html = WebFetcher.render(url)
             if (html != null) Dev.snapshot(hostOf(url), q.text, "browser", html)
             if (html != null) {
                 val doc = Jsoup.parse(html.take(3_000_000), url)
                 val rendered = Extract.parse(doc, url, selectors)
+                if (skipPlain && rendered.isEmpty()) BrowserFirst.forget(hostOf(url))      // try the plain page again next time
                 if (!useBrowser && out.isNotEmpty()) RenderMemory.record(hostOf(url), rendered.size > out.size)
                 noteIfPartial(url, doc, rendered.size)
                 if (rendered.size >= out.size) out = rendered
@@ -373,16 +400,19 @@ class WebProvider(
                 else if (out.isEmpty() && looksTemporaryError(html)) tempError = true
             }
         }
-        if (out.isEmpty() && blocked && !useBrowser && allowBrowserFallback && cookiesFor(url) != null) {
+        if (out.isEmpty() && blocked && !useBrowser && allowBrowserFallback && hadSession) {
             // The user has a browser session for this store (e.g. they completed "Verify in browser"):
             // load the page in the same engine, with that session, instead of giving up.
             val html = WebFetcher.render(url)
             if (html != null) Dev.snapshot(hostOf(url), q.text, "browser", html)
             val parsed = if (html != null) Extract.parse(Jsoup.parse(html.take(3_000_000), url), url, selectors) else emptyList()
             android.util.Log.i("WebProvider", "browser-with-session ${hostOf(url)} -> ${html?.length ?: -1} bytes, parsed=${parsed.size}, looksBlocked=${html?.let { looksBlocked(it) }}")
-            if (parsed.isNotEmpty()) { out = parsed; blocked = false }
+            if (parsed.isNotEmpty()) { out = parsed; blocked = false; BrowserFirst.learn(hostOf(url)) }
         }
-        if (out.isEmpty() && blocked) throw BotBlockException("Bot check / captcha")
+        if (out.isEmpty() && blocked) {
+            LiveProduct.restHost(url)          // product pages of this store are left alone too
+            throw BotBlockException("Bot check / captcha")
+        }
         if (out.isEmpty() && tempError && WebFetcher.resetSession(url)) {
             // a fresh browser session, a short pause, then one more try
             kotlinx.coroutines.delay(4_000)

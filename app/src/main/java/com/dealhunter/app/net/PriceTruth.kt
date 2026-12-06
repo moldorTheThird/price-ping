@@ -23,6 +23,7 @@ object PriceTruth {
     }
 
     fun forget(ctx: Context, key: String) { p(ctx).edit().remove(key).apply() }
+    fun clear(ctx: Context) { p(ctx).edit().clear().apply() }
 
     fun put(ctx: Context, key: String, t: PriceVerify.Truth) {
         val e = p(ctx).edit().putString(key, "${t.card}|${t.page}|${t.at}")
@@ -45,6 +46,8 @@ object PriceStats {
     }
 
     fun forget(ctx: Context, store: String) { p(ctx).edit().remove("ok_$store").remove("bad_$store").apply() }
+
+    fun clear(ctx: Context) { p(ctx).edit().clear().apply() }
 
     fun needsProof(ctx: Context, store: String) = PriceVerify.needsProof(p(ctx).getInt("ok_$store", 0), p(ctx).getInt("bad_$store", 0))
 }

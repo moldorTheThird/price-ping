@@ -24,19 +24,31 @@ object LiveProduct {
      * Background price checks leave a store's product pages alone for a while after one of them showed a bot check: asking again
      * straight away only prolongs the block. A page you open yourself is always read.
      */
-    private val rest = HashMap<String, Long>()
-    private const val REST_MS = 25 * 60_000L
+    private fun rests() = Ctx.app.getSharedPreferences("host_rest", android.content.Context.MODE_PRIVATE)
     private fun pageHost(url: String): String = runCatching { java.net.URI(url).host }.getOrNull()?.removePrefix("www.") ?: "?"
-    fun resting(url: String): Boolean = synchronized(rest) { (rest[pageHost(url)] ?: 0L) > System.currentTimeMillis() }
-    internal fun restHost(url: String, now: Long = System.currentTimeMillis()) { synchronized(rest) { rest[pageHost(url)] = now + REST_MS } }
-    internal fun clearRest() { synchronized(rest) { rest.clear() } }
+    // kept on disk: background checks run in a process that is often started afresh
+    fun resting(url: String): Boolean = rests().getLong("u_" + pageHost(url), 0) > System.currentTimeMillis()
+
+    /** [wait] > 0: as long as the store asked. Otherwise a bot check: 25 minutes, longer each time it happens again within a day. */
+    internal fun restHost(url: String, now: Long = System.currentTimeMillis(), wait: Long = 0) {
+        val h = pageHost(url); val p = rests()
+        if (p.getLong("u_$h", 0) > now && wait == 0L) return      // already resting: one block, not several
+        val recent = now - p.getLong("t_$h", 0) < com.dealhunter.app.engine.Politeness.STRIKE_MEMORY
+        val strikes = if (wait > 0) 0 else (if (recent) p.getInt("s_$h", 0) else 0) + 1
+        val ms = if (wait > 0) wait else com.dealhunter.app.engine.Politeness.pageRestMs(strikes)
+        p.edit().putLong("u_$h", now + ms).putLong("t_$h", now).putInt("s_$h", strikes).apply()
+    }
+    /** The user completed the store's check: ask again. */
+    fun allow(url: String) { val h = pageHost(url); rests().edit().remove("u_$h").remove("t_$h").remove("s_$h").apply() }
+    internal fun clearRest() { rests().edit().clear().apply() }
 
     suspend fun fetch(url: String, allowBrowser: Boolean, force: Boolean = false, background: Boolean = false): Result {
         if (!force) cached(url)?.let { return it }
         if (!url.startsWith("http")) return Result(null, "This deal has no store link", System.currentTimeMillis(), "none")
-        if (background && resting(url)) return Result(null, "Page checks for this store are paused for a while after a bot check.", System.currentTimeMillis(), "rest", blocked = true)
+        if (background && resting(url)) return Result(null, "Page checks for this store are paused for a while.", System.currentTimeMillis(), "rest", blocked = true)
         var blocked = false
         var temp = false
+        var slow = 0L
         var snap: ProductPage.Snapshot? = null
         var via = "page"
         var reviews: com.dealhunter.app.engine.ReviewData? = null
@@ -48,6 +60,8 @@ object LiveProduct {
             val touchy = background && com.dealhunter.app.engine.PriceVerify.touchyHost(pageHost(url))
             val r = Http.fetch(req, if (touchy) 5_000 else 0)
             when {
+                (r.code == 429 || r.code == 503 && r.retryAfter != null) && !looksBlocked(r.body) ->
+                    slow = com.dealhunter.app.engine.Politeness.retryAfterMs(r.retryAfter, System.currentTimeMillis())
                 r.code in listOf(403, 429, 503) -> blocked = true
                 r.code in 200..299 -> {
                     Dev.snapshot(runCatching { java.net.URI(url).host }.getOrNull() ?: "?", "product", "plain", r.body)
@@ -62,7 +76,7 @@ object LiveProduct {
         } catch (e: CancellationException) { throw e
         } catch (e: Exception) { /* fall through to the browser engine */ }
         // Pages built with JavaScript: render once in the on-device browser engine (same as the store readers do).
-        if ((snap?.price == null) && !blocked && allowBrowser) {
+        if ((snap?.price == null) && !blocked && slow == 0L && allowBrowser) {
             val html = try { WebFetcher.render(url, 25_000, scroll = false) } catch (e: CancellationException) { throw e } catch (e: Exception) { null }
             if (html != null) {
                 Dev.snapshot(runCatching { java.net.URI(url).host }.getOrNull() ?: "?", "product", "browser", html)
@@ -88,6 +102,10 @@ object LiveProduct {
                 if (s3.price != null) { snap = s3; via = "browser"; temp = false }
                 else if (looksBlocked(html)) blocked = true
             }
+        }
+        if (slow > 0) {
+            restHost(url, wait = slow)
+            return Result(snap, "The store asked the app to slow down. Open the page in your browser, or try again later.", System.currentTimeMillis(), via, reviews, pages, false)
         }
         val res = when {
             snap?.price != null -> Result(snap, null, System.currentTimeMillis(), via, reviews, pages, blocked)

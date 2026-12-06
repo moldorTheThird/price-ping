@@ -143,14 +143,17 @@ class DealChecker(
             suspend fun decide(e: Evaluated): Decision {
                 val prev = db.listings().find(alert.id, e.key) ?: db.listings().findByFingerprint(alert.id, e.fingerprint)
                 val rv = revByKey[e.key] ?: revByUrl[ReviewEngine.keyOf(e.raw.url)]
-                val reasons = AlertGate.evidence(e, histCache[e.key].orEmpty(), alert.sensitivity)
+                val atTarget = TargetPrice.met(e.landed, alert.targetPrice)
+                // the user's own price needs no score and no further evidence; everything else about it still has to hold
+                val reasons = listOfNotNull(alert.targetPrice?.takeIf { atTarget }?.let { TargetPrice.reason(it) }) +
+                    AlertGate.evidence(e, histCache[e.key].orEmpty(), alert.sensitivity)
                 val notes = listOfNotNull(
                     verdicts[e.key]?.note?.let { "i:$it" },
                     reasons.takeIf { it.isNotEmpty() }?.let { "i:Worth a ping: " + it.joinToString("; ") },
                     PriceInsight.shortHistory(histCache[e.key]?.size ?: 0)?.let { "i:$it" },
                 )
                 val (score, breakdown) = ReviewScore.apply(e.finalScore, e.encode(notes), rv?.trust, rv?.grade ?: "?", rv?.confidence ?: 0, s.reviewWeight)
-                val worthy = score >= alert.minScore && e.notifiable && prev?.dismissed != true && reasons.isNotEmpty() &&
+                val worthy = (atTarget || score >= alert.minScore && reasons.isNotEmpty()) && e.notifiable && prev?.dismissed != true &&
                     !ReviewScore.blocksNotification(rv?.trust, rv?.confidence ?: 0, s.reviewWeight) &&
                     announced.allows(e.raw.title, e.landed, listOf(e.key, e.fingerprint), now)
                 return Decision(prev, score, breakdown, rv, reasons, worthy)
@@ -160,7 +163,10 @@ class DealChecker(
             // page's and the alert is judged again on the real price. At most 3 pages per pass, two passes.
             if (verifyPrices && sourcesOverride == null) {
                 for (pass in 0..1) {
-                    val need = result.evaluated.sortedByDescending { it.finalScore }.filter { it.key !in verdicts && it.cand.sourceId != "feeds" && it.notifiable && it.finalScore >= alert.minScore - 20 && decide(it).worthy }.take(3)
+                    val need = result.evaluated.sortedByDescending { it.finalScore }.filter {
+                        it.key !in verdicts && it.cand.sourceId != "feeds" && it.notifiable &&
+                            (it.finalScore >= alert.minScore - 20 || TargetPrice.met(it.landed, alert.targetPrice)) && decide(it).worthy
+                    }.take(3)
                     if (need.isEmpty()) break
                     var changed = false
                     for (e in need) {
@@ -201,7 +207,10 @@ class DealChecker(
                     result = evaluateNow()
                 }
             }
-            val evals = result.evaluated.sortedByDescending { it.finalScore }.take(s.resultsPerAlert.coerceIn(10, 100))
+            val ranked = result.evaluated.sortedByDescending { it.finalScore }
+            val keep = s.resultsPerAlert.coerceIn(10, 100)
+            // a listing at the target price is kept even when its score alone would not make the list
+            val evals = ranked.take(keep) + ranked.drop(keep).filter { TargetPrice.met(it.landed, alert.targetPrice) }.take(10)
             android.util.Log.i("DealChecker", "alert ${alert.id}: " + results.joinToString { (src, r) -> "${src.id}=${r.first.size}" } + " raw; ${evals.size} kept; dropped ${result.dropped}")
             listingsTotal += evals.size
             // (what a store yields says nothing about the store when the search itself looks mistyped)
@@ -254,7 +263,7 @@ class DealChecker(
                 notified += notifyList.size
                 if (postNotifications) Notifier.notifyDeals(ctx, alert, notifyList)
             }
-            db.alerts().markChecked(alert.id, now, alertErrors.takeIf { it.isNotEmpty() }?.joinToString("; "))
+            db.alerts().markChecked(alert.id, now, StoreHealth.cardError(results.mapNotNull { (src, r) -> r.second?.let { src.name to it } }, results.size))
             // a likely typo is only worth showing when nothing (or one thing) matched; a working search clears it
             if (anyOk) db.alerts().setHint(alert.id, result.hint.takeIf { evals.size <= 1 })
         }
@@ -311,7 +320,7 @@ class DealChecker(
         val primary = src.provider
         if (primary != null) {
             if (Cooldown.blocked(src.id)) err = when {
-                Cooldown.unreadable(src.id) -> "site won't show results to the app - retrying after ${Cooldown.untilText(src.id)}"
+                Cooldown.unreadable(src.id) -> "${StoreHealth.REFUSES} - retrying after ${Cooldown.untilText(src.id)}"
                 Cooldown.resting(src.id) -> "the store asked the app to slow down - resting until ${Cooldown.untilText(src.id)}"
                 else -> "paused after a bot check until ${Cooldown.untilText(src.id)}"
             }
@@ -330,9 +339,12 @@ class DealChecker(
             } catch (e: BotBlockException) {
                 Cooldown.trip(src.id)
                 err = "bot check - paused until ${Cooldown.untilText(src.id)}" + (if (src.id == "ebay") " (free eBay API keys in Settings > Stores avoid this)" else "")
+            } catch (e: SlowDownException) {
+                Cooldown.restFor(src.id, e.waitMs)
+                err = "the store asked the app to slow down - resting until ${Cooldown.untilText(src.id)}"
             } catch (e: SiteUnreadableException) {
                 Cooldown.softTrip(src.id)
-                err = "site won't show results to the app (nothing to verify) - retrying after ${Cooldown.untilText(src.id)}; Google lookup used if set up"
+                err = "${StoreHealth.REFUSES} (nothing to verify) - retrying after ${Cooldown.untilText(src.id)}; Google lookup used if set up"
             } catch (e: CancellationException) { throw e
             } catch (e: Exception) {
                 err = e.message ?: e.javaClass.simpleName

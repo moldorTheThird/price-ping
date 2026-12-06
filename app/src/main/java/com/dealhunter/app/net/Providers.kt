@@ -33,7 +33,7 @@ interface Noted { val note: String? }
 data class Source(val id: String, val name: String, val reliability: Double, val provider: Provider?, val domain: String? = null,
                   val cats: Set<String> = emptySet(), val membership: Boolean = false)
 
-data class HttpResp(val code: Int, val body: String)
+data class HttpResp(val code: Int, val body: String, val retryAfter: String? = null)
 
 object Http {
     // One shared client => connection pooling + keep-alive (fewer radio wakeups, less power).
@@ -45,11 +45,33 @@ object Http {
             .retryOnConnectionFailure(true)
             .build()
     }
-    const val UA = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Mobile Safari/537.36"
+    /** The browser name sent to stores, with the version of the browser engine on this phone (see [com.dealhunter.app.engine.Politeness]). */
+    val UA: String by lazy {
+        com.dealhunter.app.engine.Politeness.userAgent(runCatching { android.webkit.WebSettings.getDefaultUserAgent(Ctx.app) }.getOrNull())
+    }
+
+    /**
+     * Store pages only: cookies a store sets are kept, as any browser keeps them, in the same jar the hidden browser uses. A visitor
+     * who arrives without them every single time looks like a stream of strangers. A signed-in Amazon session is left untouched.
+     */
+    private val pageClient: OkHttpClient by lazy {
+        client.newBuilder().addNetworkInterceptor { chain ->
+            val response = chain.proceed(chain.request())
+            val set = response.headers("Set-Cookie")
+            if (set.isNotEmpty()) runCatching {
+                val url = chain.request().url
+                if (!(url.host.endsWith("amazon.com") && AmazonAccount.signedIn())) {
+                    val jar = android.webkit.CookieManager.getInstance()
+                    set.forEach { jar.setCookie(url.toString(), it) }
+                }
+            }
+            response
+        }.build()
+    }
 
     suspend fun fetch(req: Request, extraPaceMs: Long = 0): HttpResp {
         HostPacer.await(req.url.toString(), extraPaceMs)          // store pages only: a burst of alerts and checks never looks like a flood
-        return withContext(Dispatchers.IO) { client.newCall(req).execute().use { r -> HttpResp(r.code, r.body?.string().orEmpty()) } }
+        return withContext(Dispatchers.IO) { pageClient.newCall(req).execute().use { r -> HttpResp(r.code, r.body?.string().orEmpty(), r.header("Retry-After")) } }
     }
 
     suspend fun get(req: Request): String = withContext(Dispatchers.IO) {
@@ -265,6 +287,7 @@ class EbayWebProvider(private val base: String, private val allowBrowserFallback
             val extra = recall.sortedParams(floor, q.condition) + (if (page > 1) "&_pgn=$page" else "")
             val list = try { web(extra).search(q.copy(limit = 120)) }
                 catch (e: BotBlockException) { if (cheapest.isEmpty() && best.isEmpty()) throw e else break }
+                catch (e: SlowDownException) { if (cheapest.isEmpty() && best.isEmpty()) throw e else return recall.mergeCheap(best, cheapest) }
                 catch (e: kotlinx.coroutines.CancellationException) { throw e }
                 catch (e: Exception) { break }
             cheapest = recall.merge(cheapest, list)

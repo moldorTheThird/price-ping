@@ -30,6 +30,7 @@ class DealHunterApp : Application() {
             prefs.edit().putInt("seen_version", code).apply()
         }
         if (!prefs.getBoolean("names_removed", false)) removeSavedNames(prefs)
+        CoroutineScope(Dispatchers.IO).launch { runCatching { settings.sealPlainKeys() } }      // store keys saved by older versions: encrypt them
         if (!prefs.getBoolean("picks_rescored", false)) rescorePicks(prefs)
     }
 

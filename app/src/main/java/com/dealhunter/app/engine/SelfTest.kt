@@ -720,7 +720,7 @@ object SelfTest {
             val n = runCatching { app.db.discover().count() }.getOrNull()
             val r = runCatching { app.db.reviews().count() }.getOrNull()
             val pc = runCatching { app.db.purchases().count() }.getOrNull()
-            rec("51 database upgraded to v9", v == 9 && n != null && r != null && pc != null, "version=$v discoverRows=$n reviewRows=$r purchases=$pc alerts=${app.db.alerts().getAll().size}")
+            rec("51 database upgraded to v10", v == 10 && n != null && r != null && pc != null, "version=$v discoverRows=$n reviewRows=$r purchases=$pc alerts=${app.db.alerts().getAll().size}")
         }
         // 52. Storage watcher: usage is measured and within the user's limit
         run {
@@ -1144,6 +1144,47 @@ object SelfTest {
             db.alerts().markChecked(id, System.currentTimeMillis() - 2L * 86_400_000L, null)
             val late = c.run(force = false).alertsChecked
             rec("84 scheduled checks take only due alerts", soon == 0 && late == 1, "just checked=$soon, overdue=$late")
+        }
+        // 85. A target price pings whatever the score; without one the same deal is held to the score
+        run {
+            val feed = listOf(src("a", Fake { market() + L("T", "Sony XM5 Wireless Headphones target", 240.0) + L("U", "Sony XM5 Wireless Headphones other", 262.0) }))
+            var withTarget = emptyList<String>(); var without = emptyList<String>()
+            scenario("85 target price", alert(thr = 100).copy(targetPrice = 250.0), feed) { c, db, id ->
+                c.run(force = true); withTarget = db.listings().forAlert(id).filter { it.lastNotifiedPrice != null }.map { it.itemKey.takeLast(1) }
+            }
+            scenario("85 target price", alert(thr = 100), feed) { c, db, id ->
+                c.run(force = true); without = db.listings().forAlert(id).filter { it.lastNotifiedPrice != null }.map { it.itemKey.takeLast(1) }
+            }
+            rec("85 target price pings whatever the score", withTarget == listOf("t") && without.isEmpty(), "with target=$withTarget, without=$without")
+        }
+        // 86. Export and import: the same alerts come back, importing twice adds nothing, and no key is in the file
+        run {
+            try {
+                val a = Room.inMemoryDatabaseBuilder(ctx, AppDb::class.java).build(); val b = Room.inMemoryDatabaseBuilder(ctx, AppDb::class.java).build()
+                try {
+                    val id = a.alerts().upsert(alert("ssd 1tb").copy(targetPrice = 60.0, maxPrice = 90.0, retailers = "amazon"))
+                    a.alerts().upsert(alert("kettle").copy(soundUri = "content://media/x/9"))
+                    a.dismissals().add(Dismissal(alertId = id, itemKey = "k", fingerprint = "f", title = "t", retailerName = "r", ts = 1))
+                    val text = BackupStore.export(a, AppSettings(creds = mapOf("cred_ebay_cert_id" to "SECRET-VALUE")))
+                    val data = Backup.decode(text)
+                    val first = if (data == null) null else BackupStore.import(b, null, data)
+                    val second = if (data == null) null else BackupStore.import(b, null, data)
+                    val got = b.alerts().getAll()
+                    val ok = data != null && !text.contains("SECRET-VALUE") && !text.contains("cred_") && first?.alerts == 2 && second?.alerts == 0 &&
+                        got.size == 2 && got.first { it.query == "ssd 1tb" }.let { it.targetPrice == 60.0 && it.maxPrice == 90.0 && it.retailers == "amazon" } &&
+                        got.first { it.query == "kettle" }.soundUri == null && b.dismissals().count() == 1
+                    rec("86 export and import", ok, "first=$first second=$second alerts=${got.size}")
+                } finally { a.close(); b.close() }
+            } catch (e: Throwable) { rec("86 export and import", false, "CRASH ${e.javaClass.simpleName}: ${e.message}") }
+        }
+        // 87. Store keys are written encrypted and read back; what this phone cannot open is not guessed
+        run {
+            try {
+                val sealed = KeyVault.seal("test-key-123")
+                val ok = sealed.startsWith(KeyVault.PREFIX) && sealed != "test-key-123" && KeyVault.open(sealed) == "test-key-123" &&
+                    KeyVault.open("plain-value") == "plain-value" && KeyVault.open(KeyVault.PREFIX + "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA") == null
+                rec("87 store keys are encrypted", ok, "sealed=${sealed.take(8)}")
+            } catch (e: Throwable) { rec("87 store keys are encrypted", false, "CRASH ${e.javaClass.simpleName}: ${e.message}") }
         }
         // 81, 82 use their own throwaway files and preferences, never the user's
         val dir = java.io.File(app.cacheDir, "selftest_files").apply { deleteRecursively(); mkdirs() }

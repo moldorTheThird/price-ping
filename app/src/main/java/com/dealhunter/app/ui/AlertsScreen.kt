@@ -191,6 +191,7 @@ private fun AlertCard(
                     val filters = listOfNotNull(
                         a.query.takeIf { !it.equals(a.name, true) }?.let { "\"$it\"" },
                         a.maxPrice?.let { "up to ${money(it)}" },
+                        a.targetPrice?.let { "tell me at ${money(it)}" },
                         if (a.condition != "ANY") a.condition.lowercase().replaceFirstChar { it.uppercase() } else null,
                         if (a.retailerIds.isEmpty()) "All stores" else "${a.retailerIds.size} store(s)",
                         sensitivityName(a.sensitivity),

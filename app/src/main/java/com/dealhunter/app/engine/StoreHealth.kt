@@ -14,6 +14,25 @@ object StoreHealth {
     /** One successful read of a store's search (errors and pauses are not recorded: they already explain themselves). */
     data class Read(val queryHash: Int, val count: Int)
 
+    /** How the message of a store that never shows its results to apps begins. */
+    const val REFUSES = "site won't show results to the app"
+
+    /** Nothing the user can do and nothing that changed: not worth a red line on every alert (Stores still says it). */
+    private fun permanent(message: String) =
+        (message.startsWith(REFUSES) && "Google lookup:" !in message) ||
+            // this phone's DNS or ad blocker does not let the store's name resolve: only the user can change that
+            message.contains("Unable to resolve host", true)
+
+    /**
+     * The error line for an alert's card, from the stores that had one ([errors]: store name to message) out of [asked] stores.
+     * Stores that simply refuse apps are left out, unless they are all the alert asked: then silence would look like "no deals".
+     */
+    fun cardError(errors: List<Pair<String, String>>, asked: Int): String? {
+        val worth = errors.filterNot { permanent(it.second) }
+        val show = if (worth.isEmpty() && errors.size >= asked) errors else worth
+        return show.takeIf { it.isNotEmpty() }?.joinToString("; ") { "${it.first}: ${it.second}" }
+    }
+
     const val KEEP = 8
     const val SILENT_AFTER = 4
 

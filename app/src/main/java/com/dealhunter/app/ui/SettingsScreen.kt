@@ -121,7 +121,7 @@ fun SettingsScreen(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onPage:
         }
         SettingsCard {
             HubRow(Icons.Rounded.Palette, "Appearance", listOf("Follows system", "Light", "Dark")[s.themeMode.coerceIn(0, 2)] + (if (s.haptics) ", haptics on" else "")) { onPage(SettingsPage.LOOK) }
-            HubRow(Icons.Rounded.Storage, "Data & setup", "Storage, self-test, clear history") { onPage(SettingsPage.DATA) }
+            HubRow(Icons.Rounded.Storage, "Data & setup", "Storage, export and import, self-test") { onPage(SettingsPage.DATA) }
         }
         Text(
             "Price Ping " + appVersion + if (com.dealhunter.app.net.Dev.enabled) "  (developer mode)" else "",
@@ -425,6 +425,12 @@ private fun ReviewsPage(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, on
 private fun DataPage(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onStorage: () -> Unit) {
     val h = rememberHaptics()
     var confirmClear by remember { mutableStateOf(false) }
+    var confirmImport by remember { mutableStateOf<android.net.Uri?>(null) }
+    var confirmCookies by remember { mutableStateOf(false) }
+    val export = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.CreateDocument("application/json")) { uri -> uri?.let(vm::exportData) }
+    val pick = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.OpenDocument()) { uri -> confirmImport = uri }
     PageColumn(SettingsPage.DATA.title, onBack) {
         SettingsCard {
             SettingRow("Storage & data", "What Price Ping keeps, its size limit (" + (if (s.storageLimitMb == 0) "auto" else "${s.storageLimitMb} MB") + ") and the daily cleaner", Modifier.clickable { h.tap(); onStorage() }, trailing = { Icon(Icons.Rounded.ChevronRight, null) })
@@ -432,6 +438,12 @@ private fun DataPage(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onSto
             SettingRow("Restore dismissed deals", if (dismissedN == 0) "Nothing dismissed" else "$dismissedN dismissed deal(s) stay hidden until you restore them",
                 if (dismissedN == 0) Modifier else Modifier.clickable { vm.restoreDismissed() })
             SettingRow("Clear deals & price history", "Scores start fresh and re-learn trends", Modifier.clickable { confirmClear = true })
+        }
+        SettingsCard {
+            SettingRow("Export alerts and settings", "Save a file with your alerts, own sites, saved picks, purchases and preferences. No store keys or sign-ins.",
+                Modifier.clickable { h.tap(); export.launch("price-ping-export.json") })
+            SettingRow("Import from a file", "Add what an export holds, for a new phone or a reinstall", Modifier.clickable { h.tap(); pick.launch(arrayOf("*/*")) })
+            SettingRow("Clear store cookies", "Stores see a new visitor again. Also signs out of Amazon here.", Modifier.clickable { h.tap(); confirmCookies = true })
         }
         SettingsCard {
             SettingRow("Run setup again", "Permissions and first-run guide", Modifier.clickable { vm.updateSettings { it.copy(onboarded = false) } })
@@ -456,9 +468,24 @@ private fun DataPage(vm: AppViewModel, s: AppSettings, onBack: () -> Unit, onSto
         )
     }
 
+    confirmImport?.let { uri ->
+        AlertDialog(
+            onDismissRequest = { confirmImport = null }, title = { Text("Import this file?") },
+            text = { Text("Alerts, own sites, purchases and saved picks you do not have yet are added. Your preferences are replaced by the file's. Only import a file you exported yourself.") },
+            confirmButton = { TextButton(onClick = { vm.importData(uri); confirmImport = null }) { Text("Import") } },
+            dismissButton = { TextButton(onClick = { confirmImport = null }) { Text("Cancel") } },
+        )
+    }
+    if (confirmCookies) AlertDialog(
+        onDismissRequest = { confirmCookies = false }, title = { Text("Clear store cookies?") },
+        text = { Text("Stores that asked you to complete a check may ask again, and Amazon in Price Ping is signed out.") },
+        confirmButton = { TextButton(onClick = { vm.clearStoreCookies(); confirmCookies = false }) { Text("Clear") } },
+        dismissButton = { TextButton(onClick = { confirmCookies = false }) { Text("Cancel") } },
+    )
+
     if (confirmClear) AlertDialog(
         onDismissRequest = { confirmClear = false }, title = { Text("Clear all history?") },
-        text = { Text("Removes found deals and the price history used for trend scoring. Your alerts and settings stay.") },
+        text = { Text("Removes found deals, the price history used for trend scoring, and what the app has learned about the stores and its checks. Your alerts and settings stay.") },
         confirmButton = { TextButton(onClick = { vm.clearHistory(); confirmClear = false }) { Text("Clear") } },
         dismissButton = { TextButton(onClick = { confirmClear = false }) { Text("Cancel") } },
     )

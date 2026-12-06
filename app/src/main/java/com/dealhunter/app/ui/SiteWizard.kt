@@ -208,6 +208,7 @@ fun VerifyScreen(
             }
             Button(onClick = {
                 CookieManager.getInstance().flush()
+                com.dealhunter.app.net.LiveProduct.allow(url)
                 if (onFinish != null) onFinish() else if (vm != null) vm.afterVerify(sourceId) else sourceId?.let { Cooldown.clear(it) }
                 onDone()
             }) { Text("Done") }

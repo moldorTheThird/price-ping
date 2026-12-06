@@ -189,7 +189,10 @@ object Notifier {
             val more = listOfNotNull(why?.let { "Why: $it" }, checked).joinToString("\n")
             val n = NotificationCompat.Builder(ctx, channelFor(ctx, alert.soundUri))
                 .setSmallIcon(R.drawable.ic_stat_deal)
-                .setContentTitle("Deal ${d.score}/100 - ${alert.name}")
+                .setContentTitle(
+                    alert.targetPrice?.takeIf { com.dealhunter.app.engine.TargetPrice.met(d.landed, it) }
+                        ?.let { "At your price (${com.dealhunter.app.engine.TargetPrice.money(d.landed)}) - ${alert.name}" } ?: "Deal ${d.score}/100 - ${alert.name}",
+                )
                 .setContentText(text)
                 .setStyle(NotificationCompat.BigTextStyle().bigText("${d.title}\n$text" + (if (more.isNotEmpty()) "\n$more" else "")))
                 .setContentIntent(open)
